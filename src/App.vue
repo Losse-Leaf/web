@@ -4,6 +4,7 @@ import HeaderNav from './components/HeaderNav.vue'
 import HomeView from './components/HomeView.vue'
 import FooterArchive from './components/FooterArchive.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import ToastHost from './components/ToastHost.vue'
 import WelcomePortal from './components/WelcomePortal.vue'
 
 // ── MOB-OPT-P0: ChunkLoadError 自动重试 + 单次安全重载兜底 ──────────
@@ -1001,8 +1002,9 @@ watch(() => siteConfig.value?.public_modules, () => {
     <!-- 9. 全局自定义分类与字典管理 弹窗 -->
     <CategoryManagerModal v-if="isCategoryManagerOpen" />
 
-    <!-- 10. 全站统一确认 / 提示弹窗 -->
+    <!-- 10. 全站统一确认 / 提示弹窗与 Toast -->
     <ConfirmDialog />
+    <ToastHost />
 
     <!-- 11. 主理人权限引导弹窗 -->
     <SessionExpiredModal

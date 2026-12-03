@@ -29,6 +29,7 @@ const imageUploaderRef = ref<InstanceType<typeof ImageUploader> | null>(null)
 defineExpose({
   uploadFiles: (files: File[]) => imageUploaderRef.value?.uploadFiles(files),
   markCommitted: () => imageUploaderRef.value?.markCommitted(),
+  hasUploading: () => Boolean(imageUploaderRef.value?.isUploading),
 })
 </script>
 

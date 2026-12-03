@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { Edit2, Plus, Trash2, Wallet } from 'lucide-vue-next'
+import { Edit2, Plus, Search, Trash2, Wallet, X } from 'lucide-vue-next'
 import type { Transaction, TransactionSummary } from '../../types'
 import { formatMoney, parseOccurredDate } from '../../utils/format'
 import { formatCurrencyAmount, isForeignCurrency } from '../../utils/currency'
@@ -20,11 +20,15 @@ const emit = defineEmits<{
 }>()
 
 const selectedCategoryFilter = ref<string>('')
+const txTypeFilter = ref<'all' | 'expense' | 'income'>('all')
+const searchQuery = ref('')
 
 watch(
   () => [props.year, props.month],
   () => {
     selectedCategoryFilter.value = ''
+    txTypeFilter.value = 'all'
+    searchQuery.value = ''
   },
 )
 
@@ -94,10 +98,18 @@ interface DayGroup {
 
 const dayGroups = computed(() => {
   const map = new Map<string, Transaction[]>()
-  const filter = selectedCategoryFilter.value
-  const listToGroup = filter
-    ? props.transactionsList.filter((t) => t.category === filter)
-    : props.transactionsList
+  const catFilter = selectedCategoryFilter.value
+  const typeFilter = txTypeFilter.value
+  const q = searchQuery.value.trim().toLowerCase()
+  const listToGroup = props.transactionsList.filter((t) => {
+    if (catFilter && t.category !== catFilter) return false
+    if (typeFilter !== 'all' && t.type !== typeFilter) return false
+    if (q) {
+      const hay = `${t.title || ''} ${t.category || ''} ${t.note || ''} ${t.payment_method || ''}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
 
   listToGroup.forEach((tx) => {
     const { month, day, year } = parseOccurredDate(tx.occurred_at)
@@ -222,6 +234,50 @@ const dayGroups = computed(() => {
       </div>
     </div>
 
+    <!-- 本月收支检索与类型筛选条 -->
+    <div
+      v-if="!isLoading && transactionsList.length > 0"
+      class="flex flex-wrap items-center justify-between gap-3 text-xs font-mono-archive"
+    >
+      <div class="inline-flex items-center p-0.5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30">
+        <button
+          v-for="opt in [
+            { value: 'all', label: '全部' },
+            { value: 'expense', label: '支出' },
+            { value: 'income', label: '收入' },
+          ]"
+          :key="opt.value"
+          type="button"
+          @click="txTypeFilter = opt.value as 'all' | 'expense' | 'income'"
+          class="px-2.5 py-1 rounded-xs transition-colors cursor-pointer"
+          :class="txTypeFilter === opt.value
+            ? 'bg-[var(--ink-primary)] text-[var(--bg-archive)] font-medium'
+            : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+
+      <div class="relative flex-1 sm:flex-initial sm:w-64">
+        <Search class="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          v-model="searchQuery"
+          type="text"
+          placeholder="检索本月流水（标题/分类/备注/账户）"
+          class="w-full pl-8 pr-7 py-1.5 text-xs bg-[var(--bg-archive)] border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none text-[var(--ink-primary)]"
+        />
+        <button
+          v-if="searchQuery"
+          type="button"
+          @click="searchQuery = ''"
+          aria-label="清空搜索"
+          class="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+        >
+          <X class="w-3 h-3" />
+        </button>
+      </div>
+    </div>
+
     <!-- 记账列表 (按日汇聚) -->
     <div v-if="isLoading" class="min-h-[320px] space-y-4 animate-pulse" aria-hidden="true">
       <div class="h-3 w-28 rounded-xs bg-[var(--bg-subtle)]"></div>
@@ -238,12 +294,31 @@ const dayGroups = computed(() => {
         <Wallet class="w-4 h-4" />
       </div>
       <div class="space-y-1 font-serif-editorial">
-        <h3 class="text-base text-[var(--ink-primary)]">{{ year }} 年 {{ month }} 月尚无收支流水</h3>
+        <h3 class="text-base text-[var(--ink-primary)]">
+          {{
+            searchQuery || txTypeFilter !== 'all' || selectedCategoryFilter
+              ? '未找到匹配的账目记录'
+              : `${year} 年 ${month} 月尚无收支流水`
+          }}
+        </h3>
         <p class="text-xs text-[var(--ink-muted)]">
-          从一顿具体的餐食、一次出行或一笔进账开始，记录真实的日常收支。
+          {{
+            searchQuery || txTypeFilter !== 'all' || selectedCategoryFilter
+              ? '试试更换检索关键词或重置筛选条件。'
+              : '从一顿具体的餐食、一次出行或一笔进账开始，记录真实的日常收支。'
+          }}
         </p>
       </div>
       <button
+        v-if="searchQuery || txTypeFilter !== 'all' || selectedCategoryFilter"
+        type="button"
+        @click="searchQuery = ''; txTypeFilter = 'all'; selectedCategoryFilter = ''"
+        class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-mono-archive border border-[var(--border-subtle)] hover:border-[var(--ink-primary)] rounded-xs cursor-pointer transition-colors"
+      >
+        <span>重置筛选</span>
+      </button>
+      <button
+        v-else
         type="button"
         @click="emit('openAdd')"
         class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-mono-archive border border-[var(--border-subtle)] hover:border-[var(--ink-primary)] rounded-xs cursor-pointer transition-colors"

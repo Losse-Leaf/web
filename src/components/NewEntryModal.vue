@@ -12,28 +12,18 @@ import {
   createTransaction,
   createWish,
   fetchEntryById,
-  fetchExchangeRates,
   fetchWishes,
   fetchCreditChannels,
   getAdminToken,
 } from '../utils/api'
 import { useCategories } from '../composables/useCategories'
+import { useCurrencyConverter } from '../composables/useCurrencyConverter'
 import {
   centsToInputYuan,
   getBeijingDateTimeString,
   getBeijingISOString,
   parseYuanToCents,
 } from '../utils/format'
-import {
-  DEFAULT_RATES_TO_CNY,
-  computeExchangeRate,
-  convertToCnyCents,
-  formatRate,
-  isForeignCurrency,
-  lookupRateToCny,
-  normalizeCurrency,
-  roundRate6,
-} from '../utils/currency'
 import { reverseGeocodeCoordinates } from '../utils/exifReader'
 import {
   normalizeEntryCategory,
@@ -229,88 +219,29 @@ const wishSpec = ref('')
 const wishTargetDate = ref('')
 const wishPlantedAt = ref('')
 
-// 账目模式状态（含多币种与汇率）
-const txAmount = ref<string>('')
-const txCurrency = ref<string>('CNY')
-const txExchangeRate = ref<string>('1')
-const txCnyAmount = ref<string>('')
-const exchangeRates = ref<Record<string, number>>({ ...DEFAULT_RATES_TO_CNY })
-const isRefreshingRates = ref(false)
+const {
+  currency: txCurrency,
+  amount: txAmount,
+  exchangeRate: txExchangeRate,
+  cnyAmount: txCnyAmount,
+  exchangeRates,
+  isRefreshingRates,
+  loadRates: loadExchangeRates,
+  onOriginalAmountInput: handleTxAmountUpdate,
+  onCurrencyChange: handleTxCurrencyUpdate,
+  onRateInput: handleTxRateUpdate,
+  onCnyAmountInput: handleTxCnyUpdate,
+  resetCurrencyState,
+  resolveSubmitAmounts,
+} = useCurrencyConverter({
+  onBeforeForeignSwitch: () => {
+    isInstallment.value = false
+  },
+})
 const txType = ref<'expense' | 'income'>('expense')
 const txCategory = ref<string>('餐饮')
 const txPaymentMethod = ref<string>('')
 const txNote = ref<string>('')
-
-const loadExchangeRates = async (force = false) => {
-  if (!getAdminToken() || isRefreshingRates.value) return
-  isRefreshingRates.value = true
-  try {
-    const res = await fetchExchangeRates(force)
-    if (res?.rates && typeof res.rates === 'object') {
-      exchangeRates.value = { ...DEFAULT_RATES_TO_CNY, ...res.rates }
-      if (isForeignCurrency(txCurrency.value)) {
-        const refRate = lookupRateToCny(txCurrency.value, exchangeRates.value)
-        txExchangeRate.value = formatRate(refRate)
-        const parsed = parseYuanToCents(txAmount.value, { allowZero: false })
-        if (parsed.ok) {
-          txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to fetch exchange rates:', err)
-  } finally {
-    isRefreshingRates.value = false
-  }
-}
-
-const handleTxAmountUpdate = (val: string) => {
-  txAmount.value = val
-  if (!isForeignCurrency(txCurrency.value)) return
-  const parsed = parseYuanToCents(val, { allowZero: false })
-  const r = Number(txExchangeRate.value)
-  const effRate = Number.isFinite(r) && r > 0 ? r : lookupRateToCny(txCurrency.value, exchangeRates.value)
-  if (parsed.ok) {
-    txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, effRate))
-  } else {
-    txCnyAmount.value = ''
-  }
-}
-
-const handleTxCurrencyUpdate = (nextCode: string) => {
-  const norm = normalizeCurrency(nextCode)
-  txCurrency.value = norm
-  if (norm === 'CNY') {
-    if (txCnyAmount.value) txAmount.value = txCnyAmount.value
-    txExchangeRate.value = '1'
-  } else {
-    isInstallment.value = false
-    const refRate = lookupRateToCny(norm, exchangeRates.value)
-    txExchangeRate.value = formatRate(refRate)
-    const parsed = parseYuanToCents(txAmount.value, { allowZero: false })
-    if (parsed.ok) {
-      txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
-    }
-  }
-}
-
-const handleTxRateUpdate = (val: string) => {
-  txExchangeRate.value = val
-  const parsed = parseYuanToCents(txAmount.value, { allowZero: false })
-  const r = Number(val)
-  if (parsed.ok && Number.isFinite(r) && r > 0) {
-    txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, r))
-  }
-}
-
-const handleTxCnyUpdate = (val: string) => {
-  txCnyAmount.value = val
-  const orig = parseYuanToCents(txAmount.value, { allowZero: false })
-  const cny = parseYuanToCents(val, { allowZero: false })
-  if (orig.ok && cny.ok) {
-    txExchangeRate.value = formatRate(computeExchangeRate(cny.cents, orig.cents))
-  }
-}
 
 // 关联数据
 const availableWishes = ref<Wish[]>([])
@@ -459,10 +390,7 @@ const resetForm = () => {
   isResolvingGps.value = false
   gpsError.value = ''
   isPrivate.value = false
-  txAmount.value = ''
-  txCurrency.value = 'CNY'
-  txExchangeRate.value = '1'
-  txCnyAmount.value = ''
+  resetCurrencyState()
   txType.value = 'expense'
   txCategory.value = expenseCategories.value[0] || '餐饮'
   txPaymentMethod.value = paymentMethods.value[0] || ''
@@ -498,8 +426,16 @@ const currentKindMeta = computed(() => {
   return kindOptions.find((o) => o.key === selectedKind.value) || kindOptions[0]
 })
 
+const isAnyUploading = computed(
+  () => Boolean(imageUploaderRef.value?.isUploading || wishFormRef.value?.hasUploading()),
+)
+
 const handleSubmit = async () => {
   if (isSubmitting.value) return
+  if (selectedKind.value !== 'transaction' && isAnyUploading.value) {
+    errorMsg.value = '照片仍在上传，请稍候...'
+    return
+  }
   errorMsg.value = null
 
   if (!getAdminToken()) {
@@ -509,27 +445,18 @@ const handleSubmit = async () => {
 
   // 1. 提交账目 (Transaction)
   if (selectedKind.value === 'transaction') {
-    const isForeign = isForeignCurrency(txCurrency.value)
-    const parsedOrig = parseYuanToCents(txAmount.value, {
-      fieldLabel: isForeign ? '原币金额' : '金额',
-    })
-    if (!parsedOrig.ok) {
-      errorMsg.value = parsedOrig.error
+    const resolved = resolveSubmitAmounts()
+    if (!resolved.ok) {
+      errorMsg.value = resolved.error
       return
     }
-    const originalAmount = parsedOrig.cents
-    let amountInCents = originalAmount
-    let rateVal = 1.0
-    if (isForeign) {
-      const parsedCny = parseYuanToCents(txCnyAmount.value, { fieldLabel: '折合人民币金额' })
-      if (!parsedCny.ok) {
-        errorMsg.value = parsedCny.error
-        return
-      }
-      amountInCents = parsedCny.cents
-      const r = Number(txExchangeRate.value)
-      rateVal = Number.isFinite(r) && r > 0 ? roundRate6(r) : computeExchangeRate(amountInCents, originalAmount)
-    }
+    const {
+      amountCents: amountInCents,
+      currency: resolvedCurrency,
+      originalAmount,
+      exchangeRate: rateVal,
+      isForeign,
+    } = resolved
 
     const repaymentDay = effectiveRepaymentDay.value
     const useInstallment = !isForeign && txType.value === 'expense' && isInstallment.value
@@ -553,9 +480,9 @@ const handleSubmit = async () => {
       isSubmitting.value = true
       const createdTx = await createTransaction({
         amount: amountInCents,
-        currency: isForeign ? normalizeCurrency(txCurrency.value) : 'CNY',
-        original_amount: isForeign ? originalAmount : undefined,
-        exchange_rate: isForeign ? rateVal : undefined,
+        currency: resolvedCurrency,
+        original_amount: originalAmount,
+        exchange_rate: rateVal,
         type: txType.value,
         category: txCategory.value,
         title: title.value.trim() || txCategory.value,
@@ -868,13 +795,21 @@ const handleSubmit = async () => {
           </button>
           <button
             type="submit"
-            :disabled="isSubmitting"
-            class="px-5 py-2 text-xs font-mono-archive bg-[var(--ink-primary)] text-[var(--bg-archive)] hover:opacity-90 rounded-xs transition-opacity cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+            :disabled="isSubmitting || (selectedKind !== 'transaction' && isAnyUploading)"
+            class="px-5 py-2 text-xs font-mono-archive bg-[var(--ink-primary)] text-[var(--bg-archive)] hover:opacity-90 rounded-xs transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
           >
             <span class="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0">
               <Check v-if="!isSubmitting" class="w-3.5 h-3.5" />
             </span>
-            <span class="min-w-[7em] text-center">{{ isSubmitting ? '保存中...' : '记录到生活档案' }}</span>
+            <span class="min-w-[7em] text-center">
+              {{
+                isSubmitting
+                  ? '保存中...'
+                  : selectedKind !== 'transaction' && isAnyUploading
+                    ? '照片上传中...'
+                    : '记录到生活档案'
+              }}
+            </span>
           </button>
         </div>
       </form>

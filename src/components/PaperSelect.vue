@@ -162,6 +162,7 @@ const handleKeydown = (e: KeyboardEvent) => {
       <div
         v-if="isOpen"
         ref="menuRef"
+        data-focus-trap-allow="true"
         role="listbox"
         :style="dropdownStyle"
         @keydown="handleKeydown"

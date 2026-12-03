@@ -13,7 +13,7 @@ import { fetchWishes, deleteWish, getAdminToken } from '../utils/api'
 import { formatMoney, parseOccurredDate, getAttachmentThumbUrl } from '../utils/format'
 import type { Wish } from '../types'
 import { askConfirm, showAlert } from '../composables/useConfirm'
-import EditorialLightbox from './EditorialLightbox.vue'
+import EditorialLightbox, { type LightboxImage } from './EditorialLightbox.vue'
 
 const WishFormModal = defineAsyncComponent(() => import('./WishFormModal.vue'))
 const WishResolutionModal = defineAsyncComponent(() => import('./WishResolutionModal.vue'))
@@ -50,18 +50,25 @@ const editingWish = ref<Wish | null>(null)
 const resolvingWish = ref<Wish | null>(null)
 const isResolutionOpen = ref(false)
 const isLightboxOpen = ref(false)
-const lightboxPayload = ref({
-  imageUrl: '',
-  title: '',
-  date: '',
+const lightboxPayload = ref<{
+  images: LightboxImage[]
+  initialIndex: number
+}>({
+  images: [],
+  initialIndex: 0,
 })
 
-const openWishLightbox = (w: Wish, url: string) => {
-  if (!url) return
+const openWishLightbox = (w: Wish, initialIdx = 0) => {
+  const atts = (w.attachments || []).filter((a) => Boolean(a.url || getAttachmentThumbUrl(a)))
+  if (atts.length === 0) return
+  const date = w.planted_at || w.created_at ? parseOccurredDate(w.planted_at || w.created_at).dotDate : ''
   lightboxPayload.value = {
-    imageUrl: url,
-    title: w.title,
-    date: w.planted_at || w.created_at ? parseOccurredDate(w.planted_at || w.created_at).dotDate : '',
+    images: atts.map((a) => ({
+      url: a.url || getAttachmentThumbUrl(a),
+      title: w.title,
+      date,
+    })),
+    initialIndex: initialIdx,
   }
   isLightboxOpen.value = true
 }
@@ -179,23 +186,35 @@ const handleWishResolved = () => {
   }
 }
 
-// 统计指标基于全局心愿数据计算
-const wantingWishes = computed(() => allWishes.value.filter((w) => w.status === 'wanting'))
-const fulfilledWishes = computed(() => allWishes.value.filter((w) => w.status === 'fulfilled'))
-const relinquishedWishes = computed(() => allWishes.value.filter((w) => w.status === 'relinquished'))
-
-const totalWantingBudget = computed(() => {
-  return wantingWishes.value.reduce((sum, w) => sum + (w.budget || 0), 0)
-})
-
-const totalFulfilledActual = computed(() => {
-  // 口径：实际投入只认 actual_cost（0 元达成计入 0，缺失计 0）——
-  // 原先 `actual_cost || budget` 会把 0 元达成按预算虚计入统计
-  return fulfilledWishes.value.reduce((sum, w) => sum + (w.actual_cost ?? 0), 0)
-})
-
-const totalSavedBudget = computed(() => {
-  return relinquishedWishes.value.reduce((sum, w) => sum + (w.budget || 0), 0)
+// 单次遍历聚合全局心愿单指标，避免三次 filter + reduce 重复扫描
+const wishStats = computed(() => {
+  let wantingCount = 0
+  let fulfilledCount = 0
+  let relinquishedCount = 0
+  let totalWantingBudget = 0
+  let totalFulfilledActual = 0
+  let totalSavedBudget = 0
+  for (const w of allWishes.value) {
+    if (w.status === 'wanting') {
+      wantingCount++
+      totalWantingBudget += w.budget || 0
+    } else if (w.status === 'fulfilled') {
+      fulfilledCount++
+      // 口径：实际投入只认 actual_cost（0 元达成计入 0，缺失计 0）
+      totalFulfilledActual += w.actual_cost ?? 0
+    } else if (w.status === 'relinquished') {
+      relinquishedCount++
+      totalSavedBudget += w.budget || 0
+    }
+  }
+  return {
+    wantingCount,
+    fulfilledCount,
+    relinquishedCount,
+    totalWantingBudget,
+    totalFulfilledActual,
+    totalSavedBudget,
+  }
 })
 
 const getKindLabel = (k: string) => {
@@ -265,13 +284,13 @@ onMounted(() => {
         <span class="text-[var(--ink-muted)] block text-[11px]">在愿向往 (进行中)</span>
         <div class="flex items-baseline gap-2 mt-1">
           <span class="font-serif-editorial text-2xl text-[var(--ink-primary)] font-medium tabular-nums">
-            {{ wantingWishes.length }} 项
+            {{ wishStats.wantingCount }} 项
           </span>
           <span
             class="text-[11px] text-[var(--ink-muted)] tabular-nums transition-opacity"
-            :class="totalWantingBudget > 0 ? '' : 'opacity-0 pointer-events-none'"
+            :class="wishStats.totalWantingBudget > 0 ? '' : 'opacity-0 pointer-events-none'"
           >
-            (预算 ¥{{ formatMoney(totalWantingBudget) }})
+            (预算 ¥{{ formatMoney(wishStats.totalWantingBudget) }})
           </span>
         </div>
       </div>
@@ -280,13 +299,13 @@ onMounted(() => {
         <span class="text-[var(--ink-muted)] block text-[11px]">圆满达成 (已归册)</span>
         <div class="flex items-baseline gap-2 mt-1">
           <span class="font-serif-editorial text-2xl text-[var(--accent-moss)] font-medium tabular-nums">
-            {{ fulfilledWishes.length }} 项
+            {{ wishStats.fulfilledCount }} 项
           </span>
           <span
             class="text-[11px] text-[var(--ink-muted)] tabular-nums transition-opacity"
-            :class="isAdmin && totalFulfilledActual > 0 ? '' : 'opacity-0 pointer-events-none'"
+            :class="isAdmin && wishStats.totalFulfilledActual > 0 ? '' : 'opacity-0 pointer-events-none'"
           >
-            (投入 ¥{{ formatMoney(totalFulfilledActual) }})
+            (投入 ¥{{ formatMoney(wishStats.totalFulfilledActual) }})
           </span>
         </div>
       </div>
@@ -295,13 +314,13 @@ onMounted(() => {
         <span class="text-[var(--ink-muted)] block text-[11px]">理性拔草 (已释怀)</span>
         <div class="flex items-baseline gap-2 mt-1">
           <span class="font-serif-editorial text-2xl text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
-            {{ relinquishedWishes.length }} 项
+            {{ wishStats.relinquishedCount }} 项
           </span>
           <span
             class="text-[11px] text-emerald-600 tabular-nums transition-opacity"
-            :class="totalSavedBudget > 0 ? '' : 'opacity-0 pointer-events-none'"
+            :class="wishStats.totalSavedBudget > 0 ? '' : 'opacity-0 pointer-events-none'"
           >
-            (省下 ¥{{ formatMoney(totalSavedBudget) }})
+            (省下 ¥{{ formatMoney(wishStats.totalSavedBudget) }})
           </span>
         </div>
       </div>
@@ -470,14 +489,14 @@ onMounted(() => {
           <!-- 心愿参考配图预览 -->
           <div v-if="w.attachments && w.attachments.length > 0" class="flex items-center gap-2 pt-1 overflow-x-auto">
             <img
-              v-for="att in w.attachments"
+              v-for="(att, attIdx) in w.attachments"
               :key="att.id"
               :src="getAttachmentThumbUrl(att)"
               :alt="w.title"
               width="64"
               height="64"
               loading="lazy"
-              @click.stop="openWishLightbox(w, att.url || getAttachmentThumbUrl(att))"
+              @click.stop="openWishLightbox(w, attIdx)"
               class="w-16 h-16 object-cover rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0 cursor-zoom-in hover:border-[var(--ink-primary)] transition-colors"
              decoding="async">
           </div>
@@ -568,9 +587,8 @@ onMounted(() => {
 
     <EditorialLightbox
       :isOpen="isLightboxOpen"
-      :imageUrl="lightboxPayload.imageUrl"
-      :title="lightboxPayload.title"
-      :date="lightboxPayload.date"
+      :images="lightboxPayload.images"
+      :initialIndex="lightboxPayload.initialIndex"
       @close="isLightboxOpen = false"
     />
 

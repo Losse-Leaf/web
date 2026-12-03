@@ -4,7 +4,7 @@ import { X, Edit2, Trash2, Check, AlertTriangle, LayoutGrid, Rows3, MapPin, Load
 import ImageUploader from './ImageUploader.vue'
 import PaperSelect from './PaperSelect.vue'
 import PaperDatePicker from './PaperDatePicker.vue'
-import EditorialLightbox from './EditorialLightbox.vue'
+import EditorialLightbox, { type LightboxImage } from './EditorialLightbox.vue'
 import PrivacyToggle from './PrivacyToggle.vue'
 import EntryCategoryPicker from './EntryCategoryPicker.vue'
 import { updateLifeEntry, deleteLifeEntry, getAdminToken } from '../utils/api'
@@ -137,6 +137,10 @@ const handleClose = () => {
 
 const handleSaveEdit = async () => {
   if (!props.entry) return
+  if (imageUploaderRef.value?.isUploading) {
+    errorMsg.value = '照片仍在上传，请稍候...'
+    return
+  }
   if (!editTitle.value.trim() && !editContent.value.trim() && editAttachmentIds.value.length === 0) {
     errorMsg.value = '请填写标题、正文或上传至少一张照片'
     return
@@ -203,7 +207,22 @@ const displayImages = computed(() => {
 
 const galleryViewMode = ref<'stack' | 'contact'>('contact')
 const isLightboxOpen = ref(false)
-const lightboxUrl = ref('')
+const lightboxIndex = ref(0)
+
+const lightboxImages = computed<LightboxImage[]>(() => {
+  if (!props.entry) return []
+  const title = hasDistinctEntryTitle(props.entry) ? props.entry.title : ''
+  const meta = props.entry.location || ''
+  const location = props.entry.location || ''
+  const date = parseOccurredDate(props.entry.occurred_at).dotDate
+  return displayImages.value.map((img) => ({
+    url: img.original || img.thumb,
+    title,
+    meta,
+    location,
+    date,
+  }))
+})
 
 watch(
   () => props.entry?.id,
@@ -215,8 +234,8 @@ watch(
   { immediate: true }
 )
 
-const openImageLightbox = (url: string) => {
-  lightboxUrl.value = url
+const openImageLightbox = (idx: number) => {
+  lightboxIndex.value = idx
   isLightboxOpen.value = true
 }
 
@@ -416,13 +435,15 @@ useFocusTrap(dialogRef, () => Boolean(props.entry), { onEscape: handleClose })
           </button>
           <button
             type="submit"
-            :disabled="isSubmitting"
-            class="px-5 py-2 text-xs font-mono-archive bg-[var(--ink-primary)] text-[var(--bg-archive)] hover:opacity-90 rounded-xs transition-opacity cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+            :disabled="isSubmitting || Boolean(imageUploaderRef?.isUploading)"
+            class="px-5 py-2 text-xs font-mono-archive bg-[var(--ink-primary)] text-[var(--bg-archive)] hover:opacity-90 rounded-xs transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
           >
             <span class="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0">
               <Check v-if="!isSubmitting" class="w-3.5 h-3.5" />
             </span>
-            <span class="min-w-[7em] text-center">{{ isSubmitting ? '保存中...' : '保存修改' }}</span>
+            <span class="min-w-[7em] text-center">
+              {{ isSubmitting ? '保存中...' : imageUploaderRef?.isUploading ? '照片上传中...' : '保存修改' }}
+            </span>
           </button>
         </div>
       </form>
@@ -490,7 +511,7 @@ useFocusTrap(dialogRef, () => Boolean(props.entry), { onEscape: handleClose })
               <div
                 v-for="(img, idx) in displayImages"
                 :key="idx"
-                @click="openImageLightbox(img.original || img.thumb)"
+                @click="openImageLightbox(idx)"
                 class="contact-loupe-frame group/frame relative bg-black/80 p-1.5 rounded-xs border border-white/10 hover:border-[var(--accent-warm)]/80 cursor-zoom-in space-y-1"
               >
                 <div class="aspect-[4/3] overflow-hidden rounded-xs bg-black">
@@ -517,7 +538,7 @@ useFocusTrap(dialogRef, () => Boolean(props.entry), { onEscape: handleClose })
             <div
               v-for="(img, idx) in displayImages"
               :key="idx"
-              @click="openImageLightbox(img.original || img.thumb)"
+              @click="openImageLightbox(idx)"
               class="overflow-hidden rounded-xs bg-[var(--bg-subtle)] border border-[var(--border-subtle)] cursor-zoom-in"
             >
               <img
@@ -556,11 +577,8 @@ useFocusTrap(dialogRef, () => Boolean(props.entry), { onEscape: handleClose })
       <!-- 暗房底片灯箱 -->
       <EditorialLightbox
         :isOpen="isLightboxOpen"
-        :imageUrl="lightboxUrl"
-        :title="hasDistinctEntryTitle(entry) ? entry.title : ''"
-        :meta="entry.location || ''"
-        :location="entry.location || ''"
-        :date="parseOccurredDate(entry.occurred_at).dotDate"
+        :images="lightboxImages"
+        :initialIndex="lightboxIndex"
         @close="isLightboxOpen = false"
       />
     </div>

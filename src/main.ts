@@ -3,6 +3,19 @@ import { createApp } from 'vue'
 import './fonts.css'
 import './style.css'
 import App from './App.vue'
+import {
+  clearApiCache,
+  registerBeforeCacheClearHook,
+  removeAdminToken,
+} from './utils/api'
+import { resetArchiveDbConnection } from './utils/archiveDb'
+import { registerLogoutHandler } from './utils/auth'
+
+registerBeforeCacheClearHook(resetArchiveDbConnection)
+registerLogoutHandler(async () => {
+  removeAdminToken()
+  await clearApiCache()
+})
 
 createApp(App).mount('#app')
 

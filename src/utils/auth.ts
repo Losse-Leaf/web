@@ -1,5 +1,11 @@
 const ENTERED_KEY = 'looseleaf_entered'
 
+let logoutHandler: (() => Promise<void> | void) | null = null
+
+export function registerLogoutHandler(fn: () => Promise<void> | void): void {
+  logoutHandler = fn
+}
+
 /**
  * 标记访客或主理人已开启并进入档案馆
  */
@@ -73,9 +79,7 @@ export function redirectToOIDCLogin(returnTo?: string): void {
  * 统一退出主理人身份：清除会话、进馆状态与本地 API 快照缓存后重载页面
  */
 export async function logoutAndReload(): Promise<void> {
-  const { removeAdminToken, clearApiCache } = await import('./api')
-  removeAdminToken()
+  await logoutHandler?.()
   clearEnteredArchive()
-  await clearApiCache()
   window.location.reload()
 }

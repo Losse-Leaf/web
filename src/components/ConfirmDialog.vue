@@ -22,6 +22,7 @@ const { confirmRequest, respond } = useConfirm()
   <Teleport to="body">
     <div
       v-if="confirmRequest"
+      data-focus-trap-allow="true"
       class="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-[var(--ink-primary)]/40 backdrop-blur-xs animate-in fade-in duration-200"
       @click.self="respond(false)"
     >

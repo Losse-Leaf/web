@@ -221,7 +221,10 @@ export function parseOccurredDate(occurredAt?: string): ParsedOccurredDate {
   }
 
   if (occurredAt) {
-    if (parsedDateMemo.size > 1500) parsedDateMemo.clear()
+    if (parsedDateMemo.size >= 1500) {
+      const oldestKey = parsedDateMemo.keys().next().value
+      if (oldestKey !== undefined) parsedDateMemo.delete(oldestKey)
+    }
     parsedDateMemo.set(occurredAt, result)
   }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { X, Sparkles, Check } from 'lucide-vue-next'
 import { createWish, updateWish, getAdminToken } from '../utils/api'
 import {
@@ -39,6 +39,7 @@ const attachments = ref<Attachment[]>([])
 const attachmentIds = ref<number[]>([])
 // 附件上传器引用：保存成功后 markCommitted，避免卸载时把已绑定参考图当孤儿清理
 const imageUploaderRef = ref<InstanceType<typeof ImageUploader> | null>(null)
+const isUploading = computed(() => Boolean(imageUploaderRef.value?.isUploading))
 const isSubmitting = ref(false)
 const errorMsg = ref('')
 
@@ -74,6 +75,10 @@ watch(
 )
 
 const handleSubmit = async () => {
+  if (isUploading.value) {
+    errorMsg.value = '照片仍在上传，请稍候...'
+    return
+  }
   const t = title.value.trim()
   if (!t) {
     errorMsg.value = '请输入心愿名称'
@@ -321,13 +326,15 @@ const handleSubmit = async () => {
           </button>
           <button
             type="submit"
-            :disabled="isSubmitting"
-            class="px-5 py-1.5 text-xs bg-[var(--ink-primary)] text-[var(--bg-archive)] rounded-xs hover:opacity-90 transition-opacity cursor-pointer font-serif-editorial inline-flex items-center gap-1.5"
+            :disabled="isSubmitting || isUploading"
+            class="px-5 py-1.5 text-xs bg-[var(--ink-primary)] text-[var(--bg-archive)] rounded-xs hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed font-serif-editorial inline-flex items-center gap-1.5"
           >
             <span class="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0">
               <Check v-if="!isSubmitting" class="w-3.5 h-3.5" />
             </span>
-            <span class="min-w-[7em] text-center">{{ isSubmitting ? '保存中...' : (editingWish ? '保存修改' : '确认许下心愿') }}</span>
+            <span class="min-w-[7em] text-center">
+              {{ isSubmitting ? '保存中...' : isUploading ? '照片上传中...' : (editingWish ? '保存修改' : '确认许下心愿') }}
+            </span>
           </button>
         </div>
       </form>

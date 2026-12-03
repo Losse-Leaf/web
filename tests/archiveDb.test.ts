@@ -3,10 +3,13 @@ import test from 'node:test'
 import {
   clearArchiveDb,
   mergeArchiveEntries,
+  mergeArchiveTransactions,
   readArchiveSnapshot,
+  readTransactionsSnapshot,
   writeArchiveSnapshot,
+  writeTransactionsSnapshot,
 } from '../src/utils/archiveDb.ts'
-import type { LifeEntry } from '../src/types/index.ts'
+import type { LifeEntry, Transaction } from '../src/types/index.ts'
 
 function makeEntry(id: number, overrides?: Partial<LifeEntry>): LifeEntry {
   return {
@@ -144,11 +147,13 @@ test('archiveDb: persists snapshot, merges tombstones, and clears cleanly', asyn
       entries: initial,
       cursor: '2026-12-02T12:00:00+08:00',
       savedAt: 123456,
+      mediaUrlsRefreshedAt: 120000,
     })
 
     const snap = await readArchiveSnapshot()
     assert.equal(snap?.entries.length, 2)
     assert.equal(snap?.cursor, '2026-12-02T12:00:00+08:00')
+    assert.equal(snap?.mediaUrlsRefreshedAt, 120000)
 
     const merged = mergeArchiveEntries(snap!.entries, [
       makeEntry(2, { deleted_at: '2026-12-03T01:00:00Z' }),
@@ -163,8 +168,31 @@ test('archiveDb: persists snapshot, merges tombstones, and clears cleanly', asyn
       ],
     )
 
+    const initialTxs: Transaction[] = [
+      { id: 10, amount: 3500, type: 'expense', category: '餐饮', title: 'Lunch', occurred_at: '2026-12-01T12:00:00+08:00' },
+      { id: 11, amount: 5000, type: 'expense', category: '交通', title: 'Taxi', occurred_at: '2026-12-02T12:00:00+08:00' },
+    ]
+    await writeTransactionsSnapshot({
+      transactions: initialTxs,
+      cursor: '2026-12-02T13:00:00Z',
+      savedAt: 200000,
+    })
+    const txSnap = await readTransactionsSnapshot()
+    assert.equal(txSnap?.transactions.length, 2)
+    assert.equal(txSnap?.cursor, '2026-12-02T13:00:00Z')
+
+    const mergedTxs = mergeArchiveTransactions(txSnap!.transactions, [
+      { ...initialTxs[0], title: 'Dinner' },
+      { ...initialTxs[1], deleted_at: '2026-12-03T00:00:00Z' },
+    ])
+    assert.deepEqual(
+      mergedTxs.map((t) => [t.id, t.title]),
+      [[10, 'Dinner']],
+    )
+
     await clearArchiveDb()
     assert.equal(await readArchiveSnapshot(), null)
+    assert.equal(await readTransactionsSnapshot(), null)
   } finally {
     Object.defineProperty(globalThis, 'indexedDB', {
       value: prev,

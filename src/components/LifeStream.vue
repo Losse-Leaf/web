@@ -13,7 +13,7 @@ import {
 } from '../types'
 import { getEntryBadgeClass, getEntryTimelineNodeClass } from '../utils/entryCategoryStyle'
 import { Maximize2 } from 'lucide-vue-next'
-import EditorialLightbox from './EditorialLightbox.vue'
+import EditorialLightbox, { type LightboxImage } from './EditorialLightbox.vue'
 import { formatMoney, parseOccurredDate, renderEditorialContent, getAttachmentThumbUrl } from '../utils/format'
 import { getAdminToken } from '../utils/api'
 
@@ -31,26 +31,19 @@ const emit = defineEmits<{
 const isAdmin = computed(() => Boolean(getAdminToken()))
 const activeCategory = computed<ArchiveCategory>(() => props.currentCategory || 'all')
 
-// 暗房灯箱状态
+// 暗房灯箱状态（支持同条目多图切换）
 const isLightboxOpen = ref(false)
-const lightboxPayload = ref({
-  imageUrl: '',
-  title: '',
-  meta: '',
-  location: '',
-  date: '',
+const lightboxPayload = ref<{
+  images: LightboxImage[]
+  initialIndex: number
+}>({
+  images: [],
+  initialIndex: 0,
 })
-
-const getEntryFirstImage = (entry: LifeEntry): string => {
-  if (entry.attachments && entry.attachments.length > 0 && entry.attachments[0].url) {
-    return getAttachmentThumbUrl(entry.attachments[0])
-  }
-  return ''
-}
-
-// 灯箱才需要原图：列表卡片一律用缩略图。
-const getEntryFirstOriginalImage = (entry: LifeEntry): string => {
-  return entry.attachments?.[0]?.url || ''
+const brokenImages = ref<Record<string, boolean>>({})
+const markImageBroken = (url: string) => {
+  if (!url || brokenImages.value[url]) return
+  brokenImages.value = { ...brokenImages.value, [url]: true }
 }
 
 type EntryImage = {
@@ -90,7 +83,10 @@ const getEntryMonthKey = (entry: LifeEntry): string => {
   if (cached) return cached
   const { year, month } = parseOccurredDate(raw)
   const key = `${year}.${month}`
-  if (dateKeyMemo.size > 500) dateKeyMemo.clear()
+  if (dateKeyMemo.size >= 500) {
+    const oldestKey = dateKeyMemo.keys().next().value
+    if (oldestKey !== undefined) dateKeyMemo.delete(oldestKey)
+  }
   dateKeyMemo.set(raw, key)
   return key
 }
@@ -122,28 +118,68 @@ watch(
   },
 )
 
-const isFirstEntryOfMonth = (index: number): boolean => {
-  if (index === 0) return true
-  const currentKey = getEntryMonthKey(filteredEntries.value[index])
-  const prevKey = getEntryMonthKey(filteredEntries.value[index - 1])
-  return currentKey !== prevKey
-}
-
-const formatMonthHeader = (entry: LifeEntry): string => {
-  const { year, month } = parseOccurredDate(entry.occurred_at)
-  return `${year} 年 ${Number(month)} 月`
-}
-
-const openLightbox = (entry: LifeEntry, customUrl?: string) => {
+const openLightbox = (entry: LifeEntry, initialIndex = 0) => {
+  const imgs = getEntryImages(entry)
+  if (imgs.length === 0) return
+  const title = hasDistinctEntryTitle(entry) ? entry.title : ''
+  const meta = entry.location || ''
+  const location = entry.location || ''
+  const date = formatEntryDate(entry)
   lightboxPayload.value = {
-    imageUrl: customUrl || getEntryFirstOriginalImage(entry) || getEntryFirstImage(entry),
-    title: hasDistinctEntryTitle(entry) ? entry.title : '',
-    meta: entry.location || '',
-    location: entry.location || '',
-    date: formatEntryDate(entry),
+    images: imgs.map((img) => ({
+      url: img.originalUrl || img.url,
+      title,
+      meta,
+      location,
+      date,
+    })),
+    initialIndex,
   }
   isLightboxOpen.value = true
 }
+
+const visibleRows = computed(() => {
+  const list = visibleEntries.value
+  return list.map((entry, index) => {
+    const parsed = parseOccurredDate(entry.occurred_at)
+    const monthKey = `${parsed.year}.${parsed.month}`
+    const prevEntry = index > 0 ? list[index - 1] : null
+    const prevMonthKey = prevEntry ? getEntryMonthKey(prevEntry) : ''
+    const isFirstOfMonth = index === 0 || monthKey !== prevMonthKey
+    const gapDays =
+      prevEntry && parsed.timestamp && parseOccurredDate(prevEntry.occurred_at).timestamp
+        ? Math.round(
+            Math.abs(parseOccurredDate(prevEntry.occurred_at).timestamp - parsed.timestamp) /
+              (1000 * 60 * 60 * 24),
+          )
+        : 0
+    const images = getEntryImages(entry)
+    const distinctTitle = hasDistinctEntryTitle(entry)
+    const categoryLabel = getEntryDisplayCategoryLabel(entry)
+    return {
+      entry,
+      index,
+      dateStr: `${Number(parsed.month)}月${Number(parsed.day)}日`,
+      timeStr: parsed.time,
+      monthHeader: `${parsed.year} 年 ${Number(parsed.month)} 月`,
+      isFirstOfMonth,
+      gapDays,
+      images,
+      firstImageUrl: images[0]?.url || '',
+      hasDistinctTitle: distinctTitle,
+      imageAlt: distinctTitle ? entry.title : categoryLabel,
+      categoryLabel,
+      categoryAccent: getEntryCategoryAccent(entry),
+      hasGalleryDot: isGalleryCategory(getEntryCategory(entry)),
+      badgeClass: getEntryBadgeClass(entry),
+      timelineNodeClass: getEntryTimelineNodeClass(entry),
+      isTransaction: isTransactionEntry(entry),
+      isWish: isWishEntry(entry),
+      isShortPlain: !distinctTitle && images.length === 0 && isShortPlainNote(entry),
+      renderedHtml: entry.content ? renderEditorialContent(entry.content) : '',
+    }
+  })
+})
 
 // 视图过滤分类 (全部 / 日常 / 四大画廊分类 / 心愿 / 主理人可见账目投影)
 const categoryFilters = computed<{ key: ArchiveCategory; label: string; accent?: string }[]>(() => {
@@ -173,8 +209,6 @@ const handleCategoryClick = (cat: ArchiveCategory) => {
   emit('changeCategory', cat)
 }
 
-const hasGalleryDot = (entry: LifeEntry): boolean => isGalleryCategory(getEntryCategory(entry))
-
 const isShortPlainNote = (entry: LifeEntry): boolean => {
   const text = (entry.content || '').trim()
   if (!text || text.length > 120) return false
@@ -183,9 +217,6 @@ const isShortPlainNote = (entry: LifeEntry): boolean => {
   if (/\*\*[^*]+\*\*|`[^`]+`/.test(text)) return false
   return true
 }
-
-const getEntryImageAlt = (entry: LifeEntry): string =>
-  hasDistinctEntryTitle(entry) ? entry.title : getEntryDisplayCategoryLabel(entry)
 
 const emptyStateCopy = computed<{ title: string; desc: string }>(() => {
   switch (activeCategory.value) {
@@ -235,26 +266,6 @@ const emptyStateCopy = computed<{ title: string; desc: string }>(() => {
 const formatEntryDate = (entry: LifeEntry) => {
   const { month, day } = parseOccurredDate(entry.occurred_at)
   return `${Number(month)}月${Number(day)}日`
-}
-
-const formatEntryTime = (entry: LifeEntry) => {
-  return parseOccurredDate(entry.occurred_at).time
-}
-
-// 岁月留白刻度计算 (计算两篇相邻记录之间的空白跨度)
-const getEntryTimestamp = (entry: LifeEntry): number => {
-  return parseOccurredDate(entry.occurred_at).timestamp
-}
-
-const getGapDays = (index: number): number => {
-  if (index === 0) return 0
-  const current = filteredEntries.value[index]
-  const prev = filteredEntries.value[index - 1]
-  const tCurrent = getEntryTimestamp(current)
-  const tPrev = getEntryTimestamp(prev)
-  if (!tCurrent || !tPrev) return 0
-  const diffMs = Math.abs(tPrev - tCurrent)
-  return Math.round(diffMs / (1000 * 60 * 60 * 24))
 }
 </script>
 
@@ -332,35 +343,38 @@ const getGapDays = (index: number): number => {
       v-else
       class="relative pl-6 sm:pl-10 border-l border-[var(--border-subtle)] ml-3 sm:ml-5 space-y-12 sm:space-y-16 py-2"
     >
-      <template v-for="(entry, index) in visibleEntries" :key="entry.id">
+      <template v-for="row in visibleRows" :key="row.entry.id">
         <!-- 跨月自然物候封签 (Month Tab) -->
         <div
-          v-if="isFirstEntryOfMonth(index)"
+          v-if="row.isFirstOfMonth"
           class="relative -ml-6 sm:-ml-10 pt-4 pb-2 flex items-center gap-3 select-none"
         >
           <div class="px-3 py-1 bg-[var(--bg-subtle)] text-[var(--ink-primary)] border border-[var(--border-subtle)] rounded-xs font-serif-editorial text-xs font-medium tracking-wider shadow-2xs flex items-center gap-2">
             <span class="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]"></span>
-            <span>{{ formatMonthHeader(entry) }}</span>
+            <span>{{ row.monthHeader }}</span>
           </div>
           <div class="flex-grow h-px bg-[var(--border-subtle)]/60 max-w-sm"></div>
         </div>
 
         <!-- 岁月留白刻度 (跨越 >= 14 天的静默时段，实体装订缝线效果) -->
         <div
-          v-if="getGapDays(index) >= 14"
+          v-if="row.gapDays >= 14"
           class="relative py-2 flex items-center gap-3 sm:gap-4 text-xs font-mono-archive text-[var(--ink-muted)] select-none -my-3 sm:-my-4"
         >
           <!-- 标尺切线点 -->
           <div class="absolute -left-[30px] sm:-left-[46px] w-2.5 h-px bg-[var(--ink-muted)]/60"></div>
           <span class="tracking-widest text-[11px] text-[var(--ink-muted)]/80 flex items-center gap-1.5">
-            <span>· · · 跨越 {{ getGapDays(index) }} 天的时光留白 · · ·</span>
+            <span>· · · 跨越 {{ row.gapDays }} 天的时光留白 · · ·</span>
           </span>
           <span class="flex-grow border-b border-dashed border-[var(--border-divider)] max-w-xs"></span>
         </div>
 
         <article
-          @click="emit('selectEntry', entry)"
-          class="relative group cursor-pointer transition-all timeline-card-lazy"
+          tabindex="0"
+          @click="emit('selectEntry', row.entry)"
+          @keydown.enter.self="emit('selectEntry', row.entry)"
+          @keydown.space.self.prevent="emit('selectEntry', row.entry)"
+          class="relative group cursor-pointer transition-all timeline-card-lazy rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]/60"
         >
           <!-- 纵向主轨锚点圆点 (Timeline Node) -->
           <div
@@ -368,34 +382,34 @@ const getGapDays = (index: number): number => {
           >
             <div
               class="w-2.5 h-2.5 rounded-full bg-[var(--bg-archive)] border-2 group-hover:border-[var(--accent-warm)] group-hover:scale-125 transition-all"
-              :class="getEntryTimelineNodeClass(entry)"
+              :class="row.timelineNodeClass"
             ></div>
           </div>
 
           <!-- 顶部元信息行：日期 · 时间 · 类型纸签 · 地点 -->
           <div class="flex flex-wrap items-center gap-2 text-xs font-mono-archive text-[var(--ink-muted)] mb-3">
             <span class="font-semibold text-[var(--ink-primary)] tracking-wide">
-              {{ formatEntryDate(entry) }}
+              {{ row.dateStr }}
             </span>
-            <span v-if="formatEntryTime(entry)" class="text-[var(--ink-muted)]">{{ formatEntryTime(entry) }}</span>
+            <span v-if="row.timeStr" class="text-[var(--ink-muted)]">{{ row.timeStr }}</span>
             <span class="text-[var(--border-divider)] select-none">/</span>
             <span
               class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-xs border text-[11px] font-medium transition-colors"
-              :class="getEntryBadgeClass(entry)"
+              :class="row.badgeClass"
             >
               <span
-                v-if="hasGalleryDot(entry)"
+                v-if="row.hasGalleryDot"
                 aria-hidden="true"
                 class="w-1.5 h-1.5 rounded-full shrink-0"
-                :style="{ backgroundColor: getEntryCategoryAccent(entry) }"
+                :style="{ backgroundColor: row.categoryAccent }"
               ></span>
-              <span>{{ getEntryDisplayCategoryLabel(entry) }}</span>
+              <span>{{ row.categoryLabel }}</span>
             </span>
-            <span v-if="entry.location" class="text-[var(--ink-secondary)]">
-              · {{ entry.location }}
+            <span v-if="row.entry.location" class="text-[var(--ink-secondary)]">
+              · {{ row.entry.location }}
             </span>
             <span
-              v-if="entry.is_private"
+              v-if="row.entry.is_private"
               class="px-1.5 py-0.2 rounded-xs border border-[var(--border-subtle)] text-[10px] font-mono-archive text-[var(--ink-muted)]"
             >
               私密
@@ -406,108 +420,125 @@ const getGapDays = (index: number): number => {
 
           <!-- 1. 账目形态 (Transaction)：单行账本微卡片，柴米油盐融入时间流 -->
           <div
-            v-if="isTransactionEntry(entry)"
+            v-if="row.isTransaction"
             class="inline-flex flex-wrap items-center gap-3 py-2.5 px-4 bg-[var(--bg-subtle)]/60 rounded-xs border border-[var(--border-subtle)] group-hover:border-[var(--border-divider)] transition-colors"
           >
             <span
               class="text-[11px] font-mono-archive text-[var(--ink-muted)] px-1.5 py-0.2 rounded-xs border border-[var(--border-subtle)]"
             >
-              {{ entry.category || '日常' }}
+              {{ row.entry.category || '日常' }}
             </span>
             <span class="font-serif-editorial text-base text-[var(--ink-primary)] font-medium">
-              {{ entry.title }}
+              {{ row.entry.title }}
             </span>
             <span
               class="font-mono-archive text-base font-semibold"
-              :class="entry.tx_type === 'income' ? 'text-[var(--accent-moss)]' : 'text-[var(--ink-primary)]'"
+              :class="row.entry.tx_type === 'income' ? 'text-[var(--accent-moss)]' : 'text-[var(--ink-primary)]'"
             >
-              {{ entry.tx_type === 'income' ? '+' : '-' }}¥{{ formatMoney(entry.amount || 0) }}
+              {{ row.entry.tx_type === 'income' ? '+' : '-' }}¥{{ formatMoney(row.entry.amount || 0) }}
             </span>
-            <span v-if="entry.content" class="text-xs font-serif-editorial text-[var(--ink-muted)]">
-              — {{ entry.content }}
+            <span v-if="row.entry.content" class="text-xs font-serif-editorial text-[var(--ink-muted)]">
+              — {{ row.entry.content }}
             </span>
             <span
-              v-if="entry.payment_method"
+              v-if="row.entry.payment_method"
               class="text-[11px] font-mono-archive text-[var(--ink-muted)] hidden sm:inline"
             >
-              ({{ entry.payment_method }})
+              ({{ row.entry.payment_method }})
             </span>
           </div>
 
           <!-- 2. 心愿形态 (Wish)：许愿、归册与拔草印记 -->
           <div
-            v-else-if="isWishEntry(entry)"
+            v-else-if="row.isWish"
             class="space-y-3 p-4 sm:p-5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/25 group-hover:border-[var(--accent-warm)]/60 transition-colors max-w-2xl"
           >
             <div class="flex items-center justify-between text-[11px] font-mono-archive tracking-widest text-[var(--accent-warm)]">
-              <span>心愿印记 · {{ entry.wish?.kind === 'travel' ? '远方旅程' : entry.wish?.kind === 'milestone' ? '阶段目标' : '心仪好物' }}</span>
-              <span v-if="entry.wish?.status" class="text-[var(--ink-muted)]">
-                {{ entry.wish.status === 'fulfilled' ? '已圆满归册' : entry.wish.status === 'relinquished' ? '已理性拔草' : '期许中' }}
+              <span>心愿印记 · {{ row.entry.wish?.kind === 'travel' ? '远方旅程' : row.entry.wish?.kind === 'milestone' ? '阶段目标' : '心仪好物' }}</span>
+              <span v-if="row.entry.wish?.status" class="text-[var(--ink-muted)]">
+                {{ row.entry.wish.status === 'fulfilled' ? '已圆满归册' : row.entry.wish.status === 'relinquished' ? '已理性拔草' : '期许中' }}
               </span>
             </div>
             <h3
-              v-if="hasDistinctEntryTitle(entry)"
+              v-if="row.hasDistinctTitle"
               class="text-xl font-serif-editorial font-medium text-[var(--ink-primary)] group-hover:text-[var(--accent-warm)] transition-colors"
             >
-              {{ entry.title }}
+              {{ row.entry.title }}
             </h3>
             <div
-              v-if="getEntryFirstImage(entry)"
+              v-if="row.firstImageUrl"
               class="overflow-hidden rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-archive)] max-w-xl cursor-zoom-in"
-              @click.stop="openLightbox(entry)"
+              @click.stop="openLightbox(row.entry, 0)"
             >
+              <div
+                v-if="brokenImages[row.firstImageUrl]"
+                class="py-10 text-center text-xs font-mono-archive text-[var(--ink-muted)]"
+              >
+                底片加载失败
+              </div>
               <img
-                :src="getEntryFirstImage(entry)"
-                :alt="getEntryImageAlt(entry)"
+                v-else
+                :src="row.firstImageUrl"
+                :alt="row.imageAlt"
+                @error="markImageBroken(row.firstImageUrl)"
                 class="w-full max-h-[420px] object-cover editorial-image"
                 loading="lazy"
-               decoding="async">
+                decoding="async"
+              >
             </div>
             <div
               class="text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed font-serif-editorial"
-              v-html="renderEditorialContent(entry.content)"
+              v-html="row.renderedHtml"
             ></div>
           </div>
 
           <!-- 4. 无独立标题短随笔形态 (兼容轻量想法引言展示) -->
-          <div v-else-if="!hasDistinctEntryTitle(entry) && !getEntryFirstImage(entry) && isShortPlainNote(entry)" class="space-y-2">
+          <div v-else-if="row.isShortPlain" class="space-y-2">
             <blockquote
               class="font-serif-editorial text-lg sm:text-xl text-[var(--ink-primary)] leading-relaxed italic border-l-2 border-[var(--ink-muted)]/30 pl-4 py-1 group-hover:border-[var(--accent-warm)] transition-colors"
             >
-              “{{ entry.content }}”
+              “{{ row.entry.content }}”
             </blockquote>
           </div>
 
           <!-- 5. 日常与画廊分类形态 (Daily / Gallery)：图文散页与胶片装裱 -->
           <div v-else class="space-y-3.5">
             <h3
-              v-if="hasDistinctEntryTitle(entry)"
+              v-if="row.hasDistinctTitle"
               class="text-xl sm:text-2xl font-serif-editorial font-medium tracking-tight text-[var(--ink-primary)] leading-snug group-hover:text-[var(--accent-warm)] transition-colors"
             >
-              {{ entry.title }}
+              {{ row.entry.title }}
             </h3>
 
             <!-- 胶片装裱暗房底片框 (支持单图宽幅 / 双图并列 / 多图画廊拼版) -->
             <div
-              v-if="getEntryImages(entry).length > 0"
+              v-if="row.images.length > 0"
               class="film-frame bg-[var(--bg-subtle)]/70 p-2 sm:p-3 rounded-xs border border-[var(--border-subtle)] max-w-2xl group/img space-y-2.5 img-skeleton"
             >
               <!-- 单图宽幅：带哑光内框留白与画幅自适应 -->
               <div
-                v-if="getEntryImages(entry).length === 1"
+                v-if="row.images.length === 1"
                 class="relative w-full overflow-hidden rounded-xs bg-[var(--bg-archive)] cursor-zoom-in border border-[var(--border-subtle)]/70 p-1.5 sm:p-2"
-                @click.stop="openLightbox(entry, getEntryImages(entry)[0].originalUrl)"
+                @click.stop="openLightbox(row.entry, 0)"
               >
-                <!-- MOB-OPT-P0: 首条记录的封面图是 LCP 候选，给予最高优先级，不延迟加载 -->
-              <img
-                  :src="getEntryImages(entry)[0].url"
-                  :alt="getEntryImageAlt(entry)"
-                  :width="getEntryImages(entry)[0].width"
-                  :height="getEntryImages(entry)[0].height"
+                <div
+                  v-if="brokenImages[row.images[0].url]"
+                  class="py-12 text-center text-xs font-mono-archive text-[var(--ink-muted)]"
+                >
+                  底片加载失败
+                </div>
+                <img
+                  v-else
+                  :src="row.images[0].url"
+                  :alt="row.imageAlt"
+                  :width="row.images[0].width"
+                  :height="row.images[0].height"
+                  @error="markImageBroken(row.images[0].url)"
                   class="w-full h-auto max-h-[580px] object-contain sm:object-cover rounded-xs editorial-image group-hover/img:scale-[1.008] transition-transform duration-500 mx-auto"
-                  :loading="index === 0 ? 'eager' : 'lazy'"
-                  :fetchpriority="index === 0 ? 'high' : undefined"
-                 decoding="async">
+                  :loading="row.index === 0 ? 'eager' : 'lazy'"
+                  :fetchpriority="row.index === 0 ? 'high' : undefined"
+                  decoding="async"
+                >
                 <div class="absolute bottom-3 right-3 px-2 py-0.5 bg-black/60 backdrop-blur-xs text-white text-[11px] font-mono-archive rounded-xs opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center gap-1 shadow-xs">
                   <Maximize2 class="w-3 h-3" />
                   <span>暗房灯箱</span>
@@ -516,23 +547,32 @@ const getGapDays = (index: number): number => {
 
               <!-- 双图对称拼版：画幅自适应与独立边框 -->
               <div
-                v-else-if="getEntryImages(entry).length === 2"
+                v-else-if="row.images.length === 2"
                 class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-1 bg-[var(--bg-archive)]/60 rounded-xs border border-[var(--border-subtle)]/70"
               >
                 <div
-                  v-for="(img, imgIdx) in getEntryImages(entry)"
+                  v-for="(img, imgIdx) in row.images"
                   :key="img.id || imgIdx"
                   class="relative overflow-hidden rounded-xs bg-[var(--bg-archive)] cursor-zoom-in aspect-[4/3] group/single border border-[var(--border-subtle)]/50"
-                  @click.stop="openLightbox(entry, img.originalUrl)"
+                  @click.stop="openLightbox(row.entry, imgIdx)"
                 >
+                  <div
+                    v-if="brokenImages[img.url]"
+                    class="w-full h-full flex items-center justify-center text-[11px] font-mono-archive text-[var(--ink-muted)]"
+                  >
+                    加载失败
+                  </div>
                   <img
+                    v-else
                     :src="img.url"
-                    :alt="getEntryImageAlt(entry)"
+                    :alt="row.imageAlt"
                     :width="img.width"
                     :height="img.height"
+                    @error="markImageBroken(img.url)"
                     class="w-full h-full object-cover editorial-image group-hover/single:scale-105 transition-transform duration-300"
                     loading="lazy"
-                   decoding="async">
+                    decoding="async"
+                  >
                   <div class="absolute bottom-2 right-2 px-1.5 py-0.5 bg-black/60 backdrop-blur-xs text-white text-[11px] font-mono-archive rounded-xs opacity-0 group-hover/single:opacity-100 transition-opacity">
                     EXP. {{ String(imgIdx + 1).padStart(2, '0') }}
                   </div>
@@ -545,19 +585,28 @@ const getGapDays = (index: number): number => {
                 class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-1 bg-[var(--bg-archive)]/60 rounded-xs border border-[var(--border-subtle)]/70"
               >
                 <div
-                  v-for="(img, imgIdx) in getEntryImages(entry)"
+                  v-for="(img, imgIdx) in row.images"
                   :key="img.id || imgIdx"
                   class="relative overflow-hidden rounded-xs bg-[var(--bg-archive)] cursor-zoom-in aspect-[4/3] group/single border border-[var(--border-subtle)]/50"
-                  @click.stop="openLightbox(entry, img.originalUrl)"
+                  @click.stop="openLightbox(row.entry, imgIdx)"
                 >
+                  <div
+                    v-if="brokenImages[img.url]"
+                    class="w-full h-full flex items-center justify-center text-[11px] font-mono-archive text-[var(--ink-muted)]"
+                  >
+                    加载失败
+                  </div>
                   <img
+                    v-else
                     :src="img.url"
-                    :alt="getEntryImageAlt(entry)"
+                    :alt="row.imageAlt"
                     :width="img.width"
                     :height="img.height"
+                    @error="markImageBroken(img.url)"
                     class="w-full h-full object-cover editorial-image group-hover/single:scale-105 transition-transform duration-300"
                     loading="lazy"
-                   decoding="async">
+                    decoding="async"
+                  >
                   <div class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 bg-black/60 backdrop-blur-xs text-white text-[11px] font-mono-archive rounded-xs opacity-0 group-hover/single:opacity-100 transition-opacity">
                     EXP. {{ String(imgIdx + 1).padStart(2, '0') }}
                   </div>
@@ -568,23 +617,23 @@ const getGapDays = (index: number): number => {
               <div class="px-1.5 pt-1 flex items-center justify-between text-[11px] font-mono-archive text-[var(--ink-muted)]">
                 <span class="tracking-wider flex items-center gap-1.5">
                   <span class="inline-block w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]/70"></span>
-                  <span>EXP. {{ String(index + 1).padStart(2, '0') }} · {{ getEntryImages(entry).length }} 张相纸装裱</span>
+                  <span>EXP. {{ String(row.index + 1).padStart(2, '0') }} · {{ row.images.length }} 张相纸装裱</span>
                 </span>
-                <span v-if="entry.location" class="tracking-wide text-[var(--ink-secondary)]">
-                  {{ entry.location }}
+                <span v-if="row.entry.location" class="tracking-wide text-[var(--ink-secondary)]">
+                  {{ row.entry.location }}
                 </span>
               </div>
             </div>
 
             <div
               class="text-base sm:text-lg text-[var(--ink-secondary)] leading-[1.8] font-normal max-w-2xl font-serif-editorial prose-editorial"
-              v-html="renderEditorialContent(entry.content)"
+              v-html="row.renderedHtml"
             ></div>
           </div>
 
           <!-- 悬浮显露轻量操作提示 -->
           <div
-            class="pt-1 text-[11px] font-mono-archive text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1"
+            class="pt-1 text-[11px] font-mono-archive text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex items-center gap-1"
           >
             <span>查看详情 / 编辑 →</span>
           </div>
@@ -609,11 +658,8 @@ const getGapDays = (index: number): number => {
     <!-- 暗房底片灯箱 -->
     <EditorialLightbox
       :isOpen="isLightboxOpen"
-      :imageUrl="lightboxPayload.imageUrl"
-      :title="lightboxPayload.title"
-      :meta="lightboxPayload.meta"
-      :location="lightboxPayload.location"
-      :date="lightboxPayload.date"
+      :images="lightboxPayload.images"
+      :initialIndex="lightboxPayload.initialIndex"
       @close="isLightboxOpen = false"
     />
   </div>

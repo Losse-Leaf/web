@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, onUnmounted } from 'vue'
+import { ref, reactive, computed, onUnmounted } from 'vue'
 import { Plus, X, RotateCcw } from 'lucide-vue-next'
 import { uploadUnifiedFile, cleanupUploads } from '../utils/api'
 import { showAlert } from '../composables/useConfirm'
@@ -75,6 +75,13 @@ let fileQueue: Promise<void> = Promise.resolve()
 let destroyed = false
 
 const pendingSignatures = new Set<string>()
+const pendingQueueCount = ref(0)
+
+const isUploading = computed(
+  () =>
+    pendingQueueCount.value > 0 ||
+    items.value.some((it) => it.status === 'uploading' || it.status === 'idle'),
+)
 
 const fileSignature = (file: File) => `${file.name}::${file.size}::${file.lastModified}`
 
@@ -85,8 +92,10 @@ const enqueueFile = (file: File) => {
     return fileQueue
   }
   pendingSignatures.add(sig)
+  pendingQueueCount.value = pendingSignatures.size
   fileQueue = fileQueue.then(() => handleFileProcess(file, sig)).catch(() => {}).finally(() => {
     pendingSignatures.delete(sig)
+    pendingQueueCount.value = pendingSignatures.size
   })
   return fileQueue
 }
@@ -233,6 +242,7 @@ const onPaste = (e: ClipboardEvent) => {
 defineExpose({
   uploadFiles,
   markCommitted,
+  isUploading,
 })
 
 const removeItem = (item: UploadItem) => {

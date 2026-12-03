@@ -328,6 +328,7 @@ useEscapeClose(() => isOpen.value, () => {
       <div
         v-if="isOpen"
         ref="popoverRef"
+        data-focus-trap-allow="true"
         role="dialog"
         aria-label="选择日期"
         :style="popoverStyle"

@@ -51,30 +51,6 @@ if (typeof window !== 'undefined') {
     if (e.key === ADMIN_SESSION_KEY || e.key === null) {
       sessionActiveRef.value = hasCookieSession()
     }
-    // WEB-7：跨标签页同步每页 ETag。entriesPageETags 是模块级内存对象，
-    // 别的标签页写入/清除该键后这里重新读回，否则仍持旧值命中 304、复用旧 pageCache。
-    if (e.key === ENTRIES_ETAG_KEY) {
-      try {
-        const raw = localStorage.getItem(ENTRIES_ETAG_KEY) || ''
-        const next: Record<number, string> = {}
-        if (raw.trim().startsWith('{')) {
-          const parsed = JSON.parse(raw)
-          if (parsed && typeof parsed === 'object') {
-            for (const [k, v] of Object.entries(parsed)) {
-              const page = Number(k)
-              if (Number.isFinite(page) && typeof v === 'string' && v) {
-                next[page] = v
-              }
-            }
-          }
-        } else if (raw) {
-          next[1] = raw
-        }
-        entriesPageETags = next
-      } catch {
-        // 解析失败：保持现有 entriesPageETags，不覆盖。
-      }
-    }
   })
 }
 
@@ -201,6 +177,8 @@ function linkAbortSignals(signals: AbortSignal[]): { signal: AbortSignal; cleanu
 
 function notifyUnauthorizedIfNeeded(url: string, status: number): void {
   if (status === 401 && !url.includes('/auth/claim')) {
+    const hadAdminSession = hasCookieSession() || sessionActiveRef.value
+    if (!hadAdminSession) return
     clearLocalCredential()
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('looseleaf-auth-expired'))
@@ -256,9 +234,14 @@ async function rawRequest<T>(
     // 响应体解析也留在计时器内，防止服务端缓慢吐 body 时无限挂起
     return await parseResponse(res)
   } catch (err: any) {
-    if (err?.name === 'AbortError') {
+    if (err?.name === 'AbortError' || signal.aborted) {
       if (abortReturnsNull) {
         return null as T
+      }
+      if (options?.signal?.aborted) {
+        const abortErr = new Error('请求已取消')
+        abortErr.name = 'AbortError'
+        throw abortErr
       }
       throw new Error('请求超时，请检查网络后重试')
     }
@@ -377,33 +360,17 @@ function xhrUploadFormData<T>(params: {
 
 // 1. Life Entries
 const ENTRIES_ETAG_KEY = 'looseleaf_entries_etag'
-let entriesPageETags: Record<number, string> = {}
-try {
-  const raw = localStorage.getItem(ENTRIES_ETAG_KEY) || ''
-  if (raw.trim().startsWith('{')) {
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object') {
-      for (const [k, v] of Object.entries(parsed)) {
-        const page = Number(k)
-        if (Number.isFinite(page) && typeof v === 'string' && v) {
-          entriesPageETags[page] = v
-        }
-      }
-    }
-  }
-} catch {}
-
-function persistEntriesPageETags(): void {
-  try {
-    localStorage.setItem(ENTRIES_ETAG_KEY, JSON.stringify(entriesPageETags))
-  } catch {}
-}
 
 export function resetEntriesETag(): void {
-  entriesPageETags = {}
   try {
     localStorage.removeItem(ENTRIES_ETAG_KEY)
   } catch {}
+}
+
+let beforeCacheClearHook: (() => Promise<void> | void) | null = null
+
+export function registerBeforeCacheClearHook(fn: () => Promise<void> | void): void {
+  beforeCacheClearHook = fn
 }
 
 /**
@@ -416,6 +383,7 @@ export async function clearApiCache(): Promise<void> {
     localStorage.removeItem('looseleaf_cached_transactions_v2')
     localStorage.removeItem('looseleaf_curator_profile')
   } catch {}
+  await beforeCacheClearHook?.()
   if (typeof indexedDB !== 'undefined') {
     await new Promise<void>((resolve) => {
       try {
@@ -441,63 +409,6 @@ export async function clearApiCache(): Promise<void> {
   } catch {
     // 隐私模式 / 无 Cache Storage 权限时静默失败，不阻塞恢复或登出。
   }
-}
-
-export async function fetchEntries(params?: {
-  page?: number
-  page_size?: number
-  type?: string
-  category?: string
-  year?: string
-  signal?: AbortSignal
-  /** WEB-7：跳过 If-None-Match，用于「304 但没有本地页缓存」时强制取回该页 */
-  noCache?: boolean
-}): Promise<LifeEntry[] | null> {
-  const query = new URLSearchParams()
-  if (params?.page) query.set('page', String(params.page))
-  if (params?.page_size) query.set('page_size', String(params.page_size))
-  if (params?.type && params.type !== 'all') query.set('type', params.type)
-  if (params?.category && params.category !== 'all') query.set('category', params.category)
-  if (params?.year && params.year !== 'all') query.set('year', params.year)
-
-  const url = `${API_BASE}/entries?${query.toString()}`
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  }
-
-  const page = params?.page || 1
-  const isDefaultList = !params?.type && !params?.category && !params?.year
-  if (isDefaultList && !params?.noCache && entriesPageETags[page]) {
-    headers['If-None-Match'] = entriesPageETags[page]
-  }
-
-  return rawRequest<LifeEntry[] | null>(
-    url,
-    {
-      headers,
-      signal: params?.signal,
-      allowNotModified: true,
-      abortReturnsNull: true,
-    },
-    async (res) => {
-      if (res.status === 304) {
-        return null
-      }
-
-      const newEtag = res.headers.get('ETag')
-      if (isDefaultList && newEtag) {
-        entriesPageETags[page] = newEtag
-        persistEntriesPageETags()
-      }
-
-      const json = await res.json()
-      const data = json && typeof json === 'object' && 'code' in json && 'data' in json ? json.data : json
-      if (!Array.isArray(data?.entries)) {
-        throw new Error('fetchEntries: 响应缺少 entries 数组')
-      }
-      return data.entries
-    },
-  )
 }
 
 function deriveSyncCursor(
@@ -766,6 +677,36 @@ export async function uploadUnifiedFile(
   })
 }
 
+export interface BatchSignItem {
+  object_key: string
+  url: string
+  thumbnail_url?: string
+  expires_in?: number
+}
+
+export async function signFilesBatch(keys: string[], expiresIn?: number): Promise<BatchSignItem[]> {
+  const cleaned = Array.from(new Set(keys.map((k) => k.trim()).filter(Boolean)))
+  if (cleaned.length === 0) return []
+  const results: BatchSignItem[] = []
+  const chunkSize = 200
+  for (let i = 0; i < cleaned.length; i += chunkSize) {
+    const chunk = cleaned.slice(i, i + chunkSize)
+    const res = await request<{ items?: BatchSignItem[] } | BatchSignItem[]>(
+      `${API_BASE}/files/sign-batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          keys: chunk,
+          ...(expiresIn ? { expires_in: expiresIn } : {}),
+        }),
+      },
+    )
+    const items = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : []
+    results.push(...items)
+  }
+  return results
+}
+
 // 3. Transactions (记账)
 export async function fetchTransactions(params?: {
   year?: number
@@ -775,6 +716,68 @@ export async function fetchTransactions(params?: {
   if (params?.year) query.set('year', String(params.year))
   if (params?.month) query.set('month', String(params.month))
   return request<Transaction[]>(`${API_BASE}/transactions?${query.toString()}`)
+}
+
+export async function fetchTransactionsSync(params?: {
+  since?: string
+  year?: number
+  month?: number
+  signal?: AbortSignal
+}): Promise<{ items: Transaction[]; cursor: string | null }> {
+  const limit = 500
+  const maxPages = 50
+  const collected: Transaction[] = []
+  let headerCursor: string | null = null
+  let offset = 0
+  let page = 1
+
+  while (page <= maxPages) {
+    const query = new URLSearchParams()
+    query.set('limit', String(limit))
+    if (offset > 0) query.set('offset', String(offset))
+    if (params?.year) query.set('year', String(params.year))
+    if (params?.month) query.set('month', String(params.month))
+    if (params?.since) {
+      query.set('since', params.since)
+      query.set('include_deleted', 'true')
+    }
+
+    const resData = await rawRequest<{ items: Transaction[]; cursor: string | null }>(
+      `${API_BASE}/transactions?${query.toString()}`,
+      {
+        headers: { 'Content-Type': 'application/json' },
+        signal: params?.signal,
+        errorPrefix: '同步记账台账失败',
+      },
+      async (res) => {
+        const cursorHeader = page === 1 ? res.headers.get('X-Sync-Cursor') : null
+        const json = await res.json()
+        const data = json && typeof json === 'object' && 'code' in json && 'data' in json ? json.data : json
+        if (!Array.isArray(data)) {
+          throw new Error('fetchTransactionsSync: 响应缺少数组')
+        }
+        return {
+          items: data as Transaction[],
+          cursor: cursorHeader,
+        }
+      },
+    )
+
+    if (page === 1 && resData.cursor) {
+      headerCursor = resData.cursor
+    }
+    collected.push(...resData.items)
+    if (resData.items.length < limit) {
+      break
+    }
+    offset += resData.items.length
+    page++
+  }
+
+  return {
+    items: collected,
+    cursor: deriveSyncCursor(headerCursor, collected),
+  }
 }
 
 export async function fetchTransactionSummary(params?: {
@@ -1304,5 +1307,7 @@ export async function downloadBackup(filename: string): Promise<void> {
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
-  window.URL.revokeObjectURL(url)
+  window.setTimeout(() => {
+    window.URL.revokeObjectURL(url)
+  }, 10_000)
 }

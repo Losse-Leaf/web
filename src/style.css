@@ -431,4 +431,20 @@ html.dark .film-frame {
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(200, 86, 53, 0.5);
 }
 
+/* 暗房模式下的错误提示横幅与删除确认框适配，避免浅红底刺眼与低对比度 */
+html.darkroom .bg-red-50,
+html.dark .bg-red-50 {
+  background-color: rgba(184, 59, 42, 0.14);
+}
+html.darkroom .border-red-200,
+html.dark .border-red-200 {
+  border-color: rgba(217, 107, 89, 0.38);
+}
+html.darkroom .text-red-700,
+html.darkroom .text-red-800,
+html.dark .text-red-700,
+html.dark .text-red-800 {
+  color: #f3a698;
+}
+
 

@@ -1,28 +1,18 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { X, RefreshCw } from 'lucide-vue-next'
-import { fetchExchangeRates, updateTransaction } from '../../utils/api'
+import { updateTransaction } from '../../utils/api'
 import type { CreditChannel, Transaction } from '../../types'
 import { useCategories } from '../../composables/useCategories'
+import { useCurrencyConverter } from '../../composables/useCurrencyConverter'
 import {
-  centsToInputYuan,
   getBeijingISOString,
   getBeijingNow,
   parseOccurredDate,
-  parseYuanToCents,
 } from '../../utils/format'
 import {
   ALL_CURRENCIES,
-  DEFAULT_RATES_TO_CNY,
-  computeExchangeRate,
-  convertToCnyCents,
   currencyInfo,
-  formatEditableCurrencyAmount,
-  formatRate,
-  isForeignCurrency,
-  lookupRateToCny,
-  normalizeCurrency,
-  roundRate6,
 } from '../../utils/currency'
 import { useBodyScrollLock } from '../../composables/useBodyScrollLock'
 import { useFocusTrap } from '../../composables/useFocusTrap'
@@ -48,12 +38,25 @@ const {
 
 const dialogRef = ref<HTMLElement | null>(null)
 const editTitle = ref('')
-const editAmount = ref('')
-const editCurrency = ref('CNY')
-const editExchangeRate = ref('1')
-const editCnyAmount = ref('')
-const exchangeRates = ref<Record<string, number>>({ ...DEFAULT_RATES_TO_CNY })
-const isRefreshingRates = ref(false)
+const {
+  currency: editCurrency,
+  amount: editAmount,
+  exchangeRate: editExchangeRate,
+  cnyAmount: editCnyAmount,
+  isRefreshingRates,
+  referenceRateText,
+  loadRates,
+  onOriginalAmountInput,
+  onRateInput,
+  onCnyAmountInput,
+  onCurrencyChange,
+  resetCurrencyState,
+  resolveSubmitAmounts,
+} = useCurrencyConverter({
+  onBeforeForeignSwitch: () => {
+    editIsInstallment.value = false
+  },
+})
 const editCategory = ref('餐饮')
 const editType = ref<'expense' | 'income'>('expense')
 const editNote = ref('')
@@ -67,7 +70,8 @@ const editInstallmentRemainMonths = ref(12)
 const isSaving = ref(false)
 
 const isInstallmentRepay = computed(() => props.transaction?.source === 'installment_repay')
-const isForeign = computed(() => !isInstallmentRepay.value && isForeignCurrency(editCurrency.value))
+const isForeign = computed(() => !isInstallmentRepay.value && editCurrency.value !== 'CNY')
+const canInstallment = computed(() => !isForeign.value && !isInstallmentRepay.value && editType.value === 'expense')
 const activeCurrencyInfo = computed(() => currencyInfo(editCurrency.value))
 const currencyOptions = computed(() =>
   ALL_CURRENCIES.map((c) => ({
@@ -76,77 +80,6 @@ const currencyOptions = computed(() =>
     badge: c.symbol.trim(),
   })),
 )
-const referenceRateText = computed(() =>
-  formatRate(lookupRateToCny(editCurrency.value, exchangeRates.value)),
-)
-
-const loadRates = async (force = false) => {
-  if (isRefreshingRates.value) return
-  isRefreshingRates.value = true
-  try {
-    const res = await fetchExchangeRates(force)
-    if (res?.rates && typeof res.rates === 'object') {
-      exchangeRates.value = { ...DEFAULT_RATES_TO_CNY, ...res.rates }
-      if (force && isForeign.value) {
-        const refRate = lookupRateToCny(editCurrency.value, exchangeRates.value)
-        editExchangeRate.value = formatRate(refRate)
-        const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
-        if (parsed.ok) {
-          editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to fetch exchange rates:', err)
-  } finally {
-    isRefreshingRates.value = false
-  }
-}
-
-const onOriginalAmountInput = () => {
-  if (!isForeign.value) return
-  const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
-  const r = Number(editExchangeRate.value)
-  const effRate = Number.isFinite(r) && r > 0 ? r : lookupRateToCny(editCurrency.value, exchangeRates.value)
-  if (parsed.ok) {
-    editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, effRate))
-  } else {
-    editCnyAmount.value = ''
-  }
-}
-
-const onRateInput = () => {
-  const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
-  const r = Number(editExchangeRate.value)
-  if (parsed.ok && Number.isFinite(r) && r > 0) {
-    editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, r))
-  }
-}
-
-const onCnyAmountInput = () => {
-  const orig = parseYuanToCents(editAmount.value, { allowZero: false })
-  const cny = parseYuanToCents(editCnyAmount.value, { allowZero: false })
-  if (orig.ok && cny.ok) {
-    editExchangeRate.value = formatRate(computeExchangeRate(cny.cents, orig.cents))
-  }
-}
-
-const onCurrencyChange = (nextCode: string) => {
-  const norm = normalizeCurrency(nextCode)
-  editCurrency.value = norm
-  if (norm === 'CNY') {
-    if (editCnyAmount.value) editAmount.value = editCnyAmount.value
-    editExchangeRate.value = '1'
-  } else {
-    editIsInstallment.value = false
-    const refRate = lookupRateToCny(norm, exchangeRates.value)
-    editExchangeRate.value = formatRate(refRate)
-    const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
-    if (parsed.ok) {
-      editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
-    }
-  }
-}
 
 watch(
   () => props.transaction,
@@ -155,17 +88,12 @@ watch(
     void loadRates(false)
     editErrorMsg.value = ''
     editTitle.value = tx.title
-    const cur = normalizeCurrency(tx.currency)
-    editCurrency.value = cur
-    const origMinor =
-      isForeignCurrency(cur) && (tx.original_amount ?? 0) > 0
-        ? (tx.original_amount ?? tx.amount)
-        : tx.amount
-    editAmount.value = formatEditableCurrencyAmount(origMinor, cur)
-    editCnyAmount.value = centsToInputYuan(tx.amount)
-    editExchangeRate.value = formatRate(
-      tx.exchange_rate && tx.exchange_rate > 0 ? tx.exchange_rate : 1,
-    )
+    resetCurrencyState({
+      currency: tx.currency,
+      amountCents: tx.amount,
+      originalAmountCents: tx.original_amount,
+      exchangeRate: tx.exchange_rate,
+    })
     editCategory.value = tx.category
     editType.value = tx.type
     editNote.value = tx.note || ''
@@ -252,30 +180,24 @@ const saveEdit = async () => {
   if (!props.transaction || isSaving.value) return
   editErrorMsg.value = ''
 
-  const foreign = isForeign.value
-  const parsedAmount = parseYuanToCents(editAmount.value, {
-    fieldLabel: foreign ? '原币金额' : '金额',
-  })
-  if (!parsedAmount.ok) {
-    editErrorMsg.value = parsedAmount.error
+  const resolved = resolveSubmitAmounts()
+  if (!resolved.ok) {
+    editErrorMsg.value = resolved.error
     return
   }
-  const originalAmount = parsedAmount.cents
-  let amountCents = originalAmount
-  let rateVal = 1.0
+  const { amountCents, currency: resolvedCurrency, originalAmount, exchangeRate: rateVal, isForeign: foreign } = resolved
 
-  if (foreign) {
-    const parsedCny = parseYuanToCents(editCnyAmount.value, { fieldLabel: '折合人民币金额' })
-    if (!parsedCny.ok) {
-      editErrorMsg.value = parsedCny.error
+  let occurredIso: string | undefined
+  if (editOccurredAt.value.trim()) {
+    try {
+      occurredIso = getBeijingISOString(editOccurredAt.value)
+    } catch {
+      editErrorMsg.value = '记录时间格式无效，请重新选择'
       return
     }
-    amountCents = parsedCny.cents
-    const r = Number(editExchangeRate.value)
-    rateVal = Number.isFinite(r) && r > 0 ? roundRate6(r) : computeExchangeRate(amountCents, originalAmount)
   }
 
-  const wantInstallmentNow = !foreign && editType.value === 'expense' && editIsInstallment.value
+  const wantInstallmentNow = !foreign && !isInstallmentRepay.value && editType.value === 'expense' && editIsInstallment.value
   if (wantInstallmentNow) {
     const months = Math.round(Number(editInstallmentMonths.value))
     const remainRaw = String(editInstallmentRemainMonths.value ?? '').trim()
@@ -297,7 +219,7 @@ const saveEdit = async () => {
   }
 
   const wasInstallment = Boolean(props.transaction.is_installment)
-  const wantInstallment = !foreign && editType.value === 'expense' && editIsInstallment.value
+  const wantInstallment = wantInstallmentNow
   const cancelInstallment = !wantInstallment && wasInstallment
   const monthlyPay =
     wantInstallment && editInstallmentMonths.value > 0
@@ -309,14 +231,14 @@ const saveEdit = async () => {
     const payload: Parameters<typeof updateTransaction>[1] = {
       title: editTitle.value.trim() || editCategory.value,
       amount: amountCents,
-      currency: foreign ? normalizeCurrency(editCurrency.value) : 'CNY',
-      original_amount: foreign ? originalAmount : undefined,
-      exchange_rate: foreign ? rateVal : undefined,
+      currency: resolvedCurrency,
+      original_amount: originalAmount,
+      exchange_rate: rateVal,
       type: editType.value,
       category: editCategory.value,
       note: editNote.value.trim(),
       payment_method: editPaymentMethod.value.trim() || undefined,
-      occurred_at: editOccurredAt.value ? getBeijingISOString(editOccurredAt.value) : undefined,
+      occurred_at: occurredIso,
       is_installment: wantInstallment,
       installment_channel_code: wantInstallment ? editInstallmentChannel.value : undefined,
       installment_total_amount: wantInstallment ? amountCents : undefined,
@@ -545,14 +467,14 @@ const saveEdit = async () => {
         <!-- 分期付款参数校准 -->
         <div
           class="p-3 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 space-y-3 transition-opacity"
-          :class="editType === 'expense' ? '' : 'opacity-50 pointer-events-none'"
+          :class="canInstallment ? '' : 'opacity-50 pointer-events-none'"
         >
           <div class="flex items-center gap-2">
             <input
               id="editTxInstallmentCheck"
               v-model="editIsInstallment"
               type="checkbox"
-              :disabled="editType !== 'expense'"
+              :disabled="!canInstallment"
               class="rounded-xs cursor-pointer accent-[var(--ink-primary)] disabled:opacity-40 disabled:cursor-not-allowed"
             />
             <label for="editTxInstallmentCheck" class="text-[var(--ink-primary)] cursor-pointer select-none">
