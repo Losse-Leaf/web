@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { Edit2, Plus, Trash2, Wallet } from 'lucide-vue-next'
 import type { Transaction, TransactionSummary } from '../../types'
 import { formatMoney, parseOccurredDate } from '../../utils/format'
+import { formatCurrencyAmount, isForeignCurrency } from '../../utils/currency'
 
 const props = defineProps<{
   year: number
@@ -19,6 +20,13 @@ const emit = defineEmits<{
 }>()
 
 const selectedCategoryFilter = ref<string>('')
+
+watch(
+  () => [props.year, props.month],
+  () => {
+    selectedCategoryFilter.value = ''
+  },
+)
 
 const toggleCategoryFilter = (cat: string) => {
   selectedCategoryFilter.value = selectedCategoryFilter.value === cat ? '' : cat
@@ -64,6 +72,17 @@ const spectrumItems = computed(() => {
       color: getCategoryColor(cat),
     }))
     .sort((a, b) => b.amount - a.amount)
+})
+
+const foreignSummaryBadges = computed(() => {
+  const raw = props.summary?.foreign_currency_breakdown
+  if (!raw || typeof raw !== 'object') return []
+  return Object.entries(raw)
+    .filter(([code, minor]) => isForeignCurrency(code) && Number(minor) > 0)
+    .map(([code, minor]) => ({
+      code: code.toUpperCase(),
+      formatted: formatCurrencyAmount(Number(minor), code),
+    }))
 })
 
 interface DayGroup {
@@ -118,6 +137,15 @@ const dayGroups = computed(() => {
           </span>
           <div class="text-2xl sm:text-3xl font-medium tracking-tight text-[var(--ink-primary)]">
             ¥{{ formatMoney(summary?.total_expense || 0) }}
+          </div>
+          <div v-if="foreignSummaryBadges.length > 0" class="flex flex-wrap gap-1.5 pt-1">
+            <span
+              v-for="fb in foreignSummaryBadges"
+              :key="fb.code"
+              class="text-[10px] font-mono-archive px-1.5 py-0.5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-archive)] text-[var(--ink-secondary)]"
+            >
+              含 {{ fb.code }} {{ fb.formatted }}
+            </span>
           </div>
         </div>
 
@@ -272,14 +300,22 @@ const dayGroups = computed(() => {
             </div>
 
             <div class="flex items-center gap-3 font-mono-archive text-sm shrink-0">
-              <span
-                class="tabular-nums font-medium"
-                :class="tx.type === 'expense' ? 'text-[var(--ink-primary)]' : 'text-[var(--accent-moss)]'"
-              >
-                {{ tx.type === 'expense' ? '-' : '+' }}¥{{ formatMoney(tx.amount) }}
-              </span>
+              <div class="text-right tabular-nums">
+                <span
+                  class="font-medium"
+                  :class="tx.type === 'expense' ? 'text-[var(--ink-primary)]' : 'text-[var(--accent-moss)]'"
+                >
+                  {{ tx.type === 'expense' ? '-' : '+' }}¥{{ formatMoney(tx.amount) }}
+                </span>
+                <span
+                  v-if="isForeignCurrency(tx.currency) && (tx.original_amount ?? 0) > 0"
+                  class="ml-1.5 text-[11px] text-[var(--ink-muted)]"
+                >
+                  ({{ formatCurrencyAmount(tx.original_amount || 0, tx.currency) }})
+                </span>
+              </div>
 
-              <div class="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-opacity">
+              <div class="flex items-center gap-1.5 text-xs text-[var(--ink-muted)] opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                 <button
                   type="button"
                   @click="emit('editTransaction', tx)"

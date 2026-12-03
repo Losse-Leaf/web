@@ -220,13 +220,17 @@ export interface LifeEntry {
   is_transaction?: boolean
   transaction_id?: number
 
+  deleted_at?: string | null
   created_at?: string
   updated_at?: string
 }
 
 export interface Transaction {
   id: number
-  amount: number // 单位：分 (例如 1250 表示 12.50 元)
+  amount: number // 单位：分 (CNY 等值)
+  currency?: string
+  original_amount?: number
+  exchange_rate?: number
   type: 'income' | 'expense'
   category: string // 餐饮, 交通, 购物, 娱乐, 学习, 住房, 医疗, 二手回血, 其他
   title: string
@@ -241,7 +245,14 @@ export interface Transaction {
   installment_monthly_pay?: number
   installment_remain_months?: number
   repayment_day?: number
+  source?: string | null
+  installment_plan_id?: number | null
+  installment_item_id?: number | null
+  principal_amount?: number | null
+  fee_amount?: number | null
+  deleted_at?: string | null
   created_at?: string
+  updated_at?: string
 }
 
 export interface TransactionSummary {
@@ -251,7 +262,80 @@ export interface TransactionSummary {
   total_income: number  // 分
   balance: number       // 分
   category_breakdown: Record<string, number>
+  foreign_currency_breakdown?: Record<string, number>
   count: number
+}
+
+export interface ExchangeRatesResponse {
+  base: string
+  rates: Record<string, number>
+  source?: string
+  updated_at?: string
+}
+
+export interface InstallmentPlanSummary {
+  id: number
+  channel_id: number
+  channel_code: string
+  channel_name?: string | null
+  title: string
+  kind: string
+  principal: number
+  periods: number
+  fee_mode: string
+  fee_value: number
+  total_fee: number
+  first_due_date: string
+  repay_day: number
+  category_name?: string | null
+  status: 'active' | 'settled' | string
+  note?: string | null
+  remaining_principal: number
+  remaining_fee: number
+  remaining_total: number
+  paid_principal: number
+  paid_fee: number
+  paid_total: number
+  paid_periods: number
+  next_due_date?: string
+  next_principal: number
+  next_fee: number
+  next_total: number
+  is_overdue: boolean
+  overdue_days: number
+  created_at?: string
+}
+
+export interface InstallmentItem {
+  id: number
+  plan_id: number
+  seq: number
+  due_date: string
+  principal_part: number
+  fee_part: number
+  status: 'scheduled' | 'paid' | string
+  paid_at?: string | null
+  paid_amount: number
+  pay_account?: string | null
+  transaction_id?: number | null
+}
+
+export interface InstallmentPlanDetail {
+  plan: InstallmentPlanSummary
+  items: InstallmentItem[]
+  remaining_principal: number
+  remaining_fee: number
+  remaining_total: number
+  paid_principal: number
+  paid_fee: number
+  paid_total: number
+  paid_periods: number
+  next_due_date?: string
+  next_principal: number
+  next_fee: number
+  next_total: number
+  is_overdue: boolean
+  overdue_days: number
 }
 
 export interface StorageStatus {
@@ -377,6 +461,7 @@ export interface Wish {
   life_entry_id?: number
   attachments?: Attachment[]
   is_private?: boolean
+  deleted_at?: string | null
   created_at?: string
   updated_at?: string
 }

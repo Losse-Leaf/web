@@ -352,7 +352,7 @@ onMounted(() => {
                 :key="dIdx"
                 :data-date="day.date"
                 :disabled="day.isFuture"
-                class="w-[11px] h-[11px] rounded-[1.5px] transition-transform duration-150 ease-out relative outline-none focus:outline-none focus:ring-0 active:outline-none select-none"
+                class="w-[11px] h-[11px] min-w-0 min-h-0 rounded-[1.5px] transition-transform duration-150 ease-out relative outline-none focus:outline-none focus:ring-0 active:outline-none select-none"
                 :class="[
                   day.baseClass,
                   !day.isFuture ? (day.count > 0 ? 'cursor-pointer hover:scale-135 hover:z-20' : 'hover:scale-115 hover:z-10') : '',

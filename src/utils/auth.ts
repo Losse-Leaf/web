@@ -1,5 +1,3 @@
-import { removeAdminToken, clearApiCache } from './api'
-
 const ENTERED_KEY = 'looseleaf_entered'
 
 /**
@@ -40,10 +38,11 @@ export function hasEnteredArchiveSession(): boolean {
  * 规范化站内回跳路径，严格只允许单斜杠开头的同源相对路径
  */
 export function resolveSafeReturnTo(candidate?: string): string {
-  if (typeof window === 'undefined') return '/'
-  const raw = (
-    candidate ?? `${window.location.pathname}${window.location.search}${window.location.hash}`
-  ).trim()
+  const fallback =
+    typeof window !== 'undefined'
+      ? `${window.location.pathname}${window.location.search}${window.location.hash}`
+      : '/'
+  const raw = (candidate ?? fallback).trim()
   if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
     return '/'
   }
@@ -74,6 +73,7 @@ export function redirectToOIDCLogin(returnTo?: string): void {
  * 统一退出主理人身份：清除会话、进馆状态与本地 API 快照缓存后重载页面
  */
 export async function logoutAndReload(): Promise<void> {
+  const { removeAdminToken, clearApiCache } = await import('./api')
   removeAdminToken()
   clearEnteredArchive()
   await clearApiCache()

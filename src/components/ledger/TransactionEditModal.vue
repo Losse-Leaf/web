@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { X } from 'lucide-vue-next'
-import { updateTransaction } from '../../utils/api'
+import { X, RefreshCw } from 'lucide-vue-next'
+import { fetchExchangeRates, updateTransaction } from '../../utils/api'
 import type { CreditChannel, Transaction } from '../../types'
 import { useCategories } from '../../composables/useCategories'
 import {
@@ -11,8 +11,21 @@ import {
   parseOccurredDate,
   parseYuanToCents,
 } from '../../utils/format'
+import {
+  ALL_CURRENCIES,
+  DEFAULT_RATES_TO_CNY,
+  computeExchangeRate,
+  convertToCnyCents,
+  currencyInfo,
+  formatEditableCurrencyAmount,
+  formatRate,
+  isForeignCurrency,
+  lookupRateToCny,
+  normalizeCurrency,
+  roundRate6,
+} from '../../utils/currency'
 import { useBodyScrollLock } from '../../composables/useBodyScrollLock'
-import { useEscapeClose } from '../../composables/useEscapeClose'
+import { useFocusTrap } from '../../composables/useFocusTrap'
 import PaperSelect from '../PaperSelect.vue'
 import PaperDatePicker from '../PaperDatePicker.vue'
 
@@ -33,8 +46,14 @@ const {
   openCategoryManager,
 } = useCategories()
 
+const dialogRef = ref<HTMLElement | null>(null)
 const editTitle = ref('')
 const editAmount = ref('')
+const editCurrency = ref('CNY')
+const editExchangeRate = ref('1')
+const editCnyAmount = ref('')
+const exchangeRates = ref<Record<string, number>>({ ...DEFAULT_RATES_TO_CNY })
+const isRefreshingRates = ref(false)
 const editCategory = ref('餐饮')
 const editType = ref<'expense' | 'income'>('expense')
 const editNote = ref('')
@@ -47,13 +66,106 @@ const editInstallmentMonths = ref(12)
 const editInstallmentRemainMonths = ref(12)
 const isSaving = ref(false)
 
+const isInstallmentRepay = computed(() => props.transaction?.source === 'installment_repay')
+const isForeign = computed(() => !isInstallmentRepay.value && isForeignCurrency(editCurrency.value))
+const activeCurrencyInfo = computed(() => currencyInfo(editCurrency.value))
+const currencyOptions = computed(() =>
+  ALL_CURRENCIES.map((c) => ({
+    value: c.code,
+    label: `${c.code} · ${c.name}`,
+    badge: c.symbol.trim(),
+  })),
+)
+const referenceRateText = computed(() =>
+  formatRate(lookupRateToCny(editCurrency.value, exchangeRates.value)),
+)
+
+const loadRates = async (force = false) => {
+  if (isRefreshingRates.value) return
+  isRefreshingRates.value = true
+  try {
+    const res = await fetchExchangeRates(force)
+    if (res?.rates && typeof res.rates === 'object') {
+      exchangeRates.value = { ...DEFAULT_RATES_TO_CNY, ...res.rates }
+      if (force && isForeign.value) {
+        const refRate = lookupRateToCny(editCurrency.value, exchangeRates.value)
+        editExchangeRate.value = formatRate(refRate)
+        const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
+        if (parsed.ok) {
+          editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to fetch exchange rates:', err)
+  } finally {
+    isRefreshingRates.value = false
+  }
+}
+
+const onOriginalAmountInput = () => {
+  if (!isForeign.value) return
+  const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
+  const r = Number(editExchangeRate.value)
+  const effRate = Number.isFinite(r) && r > 0 ? r : lookupRateToCny(editCurrency.value, exchangeRates.value)
+  if (parsed.ok) {
+    editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, effRate))
+  } else {
+    editCnyAmount.value = ''
+  }
+}
+
+const onRateInput = () => {
+  const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
+  const r = Number(editExchangeRate.value)
+  if (parsed.ok && Number.isFinite(r) && r > 0) {
+    editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, r))
+  }
+}
+
+const onCnyAmountInput = () => {
+  const orig = parseYuanToCents(editAmount.value, { allowZero: false })
+  const cny = parseYuanToCents(editCnyAmount.value, { allowZero: false })
+  if (orig.ok && cny.ok) {
+    editExchangeRate.value = formatRate(computeExchangeRate(cny.cents, orig.cents))
+  }
+}
+
+const onCurrencyChange = (nextCode: string) => {
+  const norm = normalizeCurrency(nextCode)
+  editCurrency.value = norm
+  if (norm === 'CNY') {
+    if (editCnyAmount.value) editAmount.value = editCnyAmount.value
+    editExchangeRate.value = '1'
+  } else {
+    editIsInstallment.value = false
+    const refRate = lookupRateToCny(norm, exchangeRates.value)
+    editExchangeRate.value = formatRate(refRate)
+    const parsed = parseYuanToCents(editAmount.value, { allowZero: false })
+    if (parsed.ok) {
+      editCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
+    }
+  }
+}
+
 watch(
   () => props.transaction,
   (tx) => {
     if (!tx) return
+    void loadRates(false)
     editErrorMsg.value = ''
     editTitle.value = tx.title
-    editAmount.value = centsToInputYuan(tx.amount)
+    const cur = normalizeCurrency(tx.currency)
+    editCurrency.value = cur
+    const origMinor =
+      isForeignCurrency(cur) && (tx.original_amount ?? 0) > 0
+        ? (tx.original_amount ?? tx.amount)
+        : tx.amount
+    editAmount.value = formatEditableCurrencyAmount(origMinor, cur)
+    editCnyAmount.value = centsToInputYuan(tx.amount)
+    editExchangeRate.value = formatRate(
+      tx.exchange_rate && tx.exchange_rate > 0 ? tx.exchange_rate : 1,
+    )
     editCategory.value = tx.category
     editType.value = tx.type
     editNote.value = tx.note || ''
@@ -134,20 +246,36 @@ const handleClose = () => {
 }
 
 useBodyScrollLock(() => Boolean(props.transaction))
-useEscapeClose(() => Boolean(props.transaction), handleClose)
+useFocusTrap(dialogRef, () => Boolean(props.transaction), { onEscape: handleClose })
 
 const saveEdit = async () => {
   if (!props.transaction || isSaving.value) return
   editErrorMsg.value = ''
 
-  const parsedAmount = parseYuanToCents(editAmount.value, { fieldLabel: '金额' })
+  const foreign = isForeign.value
+  const parsedAmount = parseYuanToCents(editAmount.value, {
+    fieldLabel: foreign ? '原币金额' : '金额',
+  })
   if (!parsedAmount.ok) {
     editErrorMsg.value = parsedAmount.error
     return
   }
-  const amountCents = parsedAmount.cents
+  const originalAmount = parsedAmount.cents
+  let amountCents = originalAmount
+  let rateVal = 1.0
 
-  const wantInstallmentNow = editType.value === 'expense' && editIsInstallment.value
+  if (foreign) {
+    const parsedCny = parseYuanToCents(editCnyAmount.value, { fieldLabel: '折合人民币金额' })
+    if (!parsedCny.ok) {
+      editErrorMsg.value = parsedCny.error
+      return
+    }
+    amountCents = parsedCny.cents
+    const r = Number(editExchangeRate.value)
+    rateVal = Number.isFinite(r) && r > 0 ? roundRate6(r) : computeExchangeRate(amountCents, originalAmount)
+  }
+
+  const wantInstallmentNow = !foreign && editType.value === 'expense' && editIsInstallment.value
   if (wantInstallmentNow) {
     const months = Math.round(Number(editInstallmentMonths.value))
     const remainRaw = String(editInstallmentRemainMonths.value ?? '').trim()
@@ -169,7 +297,7 @@ const saveEdit = async () => {
   }
 
   const wasInstallment = Boolean(props.transaction.is_installment)
-  const wantInstallment = editType.value === 'expense' && editIsInstallment.value
+  const wantInstallment = !foreign && editType.value === 'expense' && editIsInstallment.value
   const cancelInstallment = !wantInstallment && wasInstallment
   const monthlyPay =
     wantInstallment && editInstallmentMonths.value > 0
@@ -181,6 +309,9 @@ const saveEdit = async () => {
     const payload: Parameters<typeof updateTransaction>[1] = {
       title: editTitle.value.trim() || editCategory.value,
       amount: amountCents,
+      currency: foreign ? normalizeCurrency(editCurrency.value) : 'CNY',
+      original_amount: foreign ? originalAmount : undefined,
+      exchange_rate: foreign ? rateVal : undefined,
       type: editType.value,
       category: editCategory.value,
       note: editNote.value.trim(),
@@ -216,7 +347,7 @@ const saveEdit = async () => {
     class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs animate-in fade-in duration-200"
     @click.self="handleClose"
   >
-    <div class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] p-6 rounded-xs w-full max-w-lg space-y-4 max-h-[90dvh] overflow-y-auto text-left">
+    <div ref="dialogRef" class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] p-6 rounded-xs w-full max-w-lg space-y-4 max-h-[90dvh] overflow-y-auto text-left">
       <div class="flex items-center justify-between pb-2 border-b border-[var(--border-subtle)]">
         <h3 class="font-serif-editorial text-lg font-medium text-[var(--ink-primary)]">
           修改账目
@@ -256,14 +387,27 @@ const saveEdit = async () => {
           </button>
         </div>
 
-        <!-- 金额与事项名称 -->
-        <div class="grid grid-cols-2 gap-3">
+        <!-- 币种、金额与事项名称 -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label class="block text-[var(--ink-muted)] mb-1">金额 (¥) *</label>
+            <label class="block text-[var(--ink-muted)] mb-1">币种</label>
+            <PaperSelect
+              :modelValue="editCurrency"
+              @update:modelValue="onCurrencyChange"
+              size="sm"
+              :disabled="editIsInstallment || isInstallmentRepay"
+              :options="currencyOptions"
+            />
+          </div>
+          <div>
+            <label class="block text-[var(--ink-muted)] mb-1">
+              {{ isForeign ? `原币 (${activeCurrencyInfo.code}) *` : '金额 (¥) *' }}
+            </label>
             <input
               v-model="editAmount"
+              @input="onOriginalAmountInput"
               type="number"
-              step="0.01"
+              :step="activeCurrencyInfo.decimals === 0 ? '1' : '0.01'"
               placeholder="0.00"
               class="w-full px-3 py-1.5 text-sm border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none bg-transparent text-[var(--ink-primary)]"
             />
@@ -280,6 +424,46 @@ const saveEdit = async () => {
               v-model="editTitle"
               type="text"
               class="w-full px-3 py-1.5 text-sm border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none bg-transparent text-[var(--ink-primary)] font-serif-editorial"
+            />
+          </div>
+        </div>
+
+        <!-- 外币汇率与人民币折算 -->
+        <div
+          v-if="isForeign"
+          class="p-2.5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 grid grid-cols-2 gap-3"
+        >
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-[var(--ink-muted)]">汇率 (→CNY)</label>
+              <button
+                type="button"
+                @click="loadRates(true)"
+                :disabled="isRefreshingRates"
+                class="inline-flex items-center gap-1 text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw class="w-2.5 h-2.5" :class="isRefreshingRates ? 'animate-spin' : ''" />
+                <span>参考 {{ referenceRateText }}</span>
+              </button>
+            </div>
+            <input
+              v-model="editExchangeRate"
+              @input="onRateInput"
+              type="number"
+              step="0.000001"
+              min="0.000001"
+              class="w-full px-2.5 py-1 text-xs border border-[var(--border-subtle)] rounded-xs bg-[var(--bg-archive)] tabular-nums"
+            />
+          </div>
+          <div>
+            <label class="block text-[var(--ink-muted)] mb-1">折合人民币 (¥)</label>
+            <input
+              v-model="editCnyAmount"
+              @input="onCnyAmountInput"
+              type="number"
+              step="0.01"
+              min="0.01"
+              class="w-full px-2.5 py-1 text-xs border border-[var(--border-subtle)] rounded-xs bg-[var(--bg-archive)] tabular-nums font-medium"
             />
           </div>
         </div>

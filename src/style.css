@@ -115,10 +115,8 @@
       opacity: 0.82;
     }
 
-    /* MOB-P1-95：触控热区下限 44px（视觉尺寸不变，命中区补足） */
-    button,
-    [role="button"],
-    a[href] {
+    /* MOB-P1-95：触控热区下限 44px（按需 opt-in，避免误撑爆热力图格/日历格/切换开关） */
+    .touch-target {
       min-height: 44px;
       min-width: 44px;
     }
@@ -375,9 +373,11 @@ body.theme-transitioning {
 .slide-in-from-right { animation-name: looseleaf-slide-in-from-right; }
 .slide-in-from-top-2 { animation-name: looseleaf-slide-in-from-top-2; }
 
-.duration-150 { animation-duration: 150ms; }
-.duration-250 { animation-duration: 250ms; }
-.duration-500 { animation-duration: 500ms; }
+@layer utilities {
+  .anim-duration-150 { animation-duration: 150ms; }
+  .anim-duration-250 { animation-duration: 250ms; }
+  .anim-duration-500 { animation-duration: 500ms; }
+}
 
 /* MOB-P2-52：噪点覆盖层原先 z-index: 9999 —— 它浮在所有弹窗之上，
    既让弹窗表面蒙着一层噪点，也会在每次弹窗打开时多合成一张全屏图层。

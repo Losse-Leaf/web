@@ -21,6 +21,11 @@ import type {
   CategoryRule,
   BackupItem,
   AttachmentBindPayload,
+  ExchangeRatesResponse,
+  InstallmentPlanSummary,
+  InstallmentItem,
+  InstallmentPlanDetail,
+  TrustedDevice,
 } from '../types'
 
 const API_BASE = '/api/v1'
@@ -93,13 +98,17 @@ function markCookieSession(): void {
 }
 
 /**
- * 只清本地会话标记，不发登出请求（供 401 被动失效与主动登出共用）。
+ * 只清本地会话标记与敏感缓存，不发登出请求（供 401 被动失效与主动登出共用）。
  */
 function clearLocalCredential(): void {
   try {
     localStorage.removeItem(ADMIN_SESSION_KEY)
   } catch {}
   sessionActiveRef.value = false
+  void clearApiCache()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('looseleaf-credential-cleared'))
+  }
 }
 
 export function removeAdminToken(): void {
@@ -164,19 +173,30 @@ const REQUEST_TIMEOUT_MS = 25_000
 const UPLOAD_TIMEOUT_MS = 120_000
 
 /** 兼容没有 AbortSignal.any 的老 Safari / 微信内核 */
-function anyAbortSignal(signals: AbortSignal[]): AbortSignal {
+function linkAbortSignals(signals: AbortSignal[]): { signal: AbortSignal; cleanup: () => void } {
   const anyFn = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any
-  if (typeof anyFn === 'function') return anyFn(signals)
+  if (typeof anyFn === 'function') {
+    return { signal: anyFn.call(AbortSignal, signals), cleanup: () => {} }
+  }
   const controller = new AbortController()
   const onAbort = () => controller.abort()
+  const attached: AbortSignal[] = []
   for (const signal of signals) {
     if (signal.aborted) {
       controller.abort()
       break
     }
     signal.addEventListener('abort', onAbort, { once: true })
+    attached.push(signal)
   }
-  return controller.signal
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      for (const s of attached) {
+        s.removeEventListener('abort', onAbort)
+      }
+    },
+  }
 }
 
 function notifyUnauthorizedIfNeeded(url: string, status: number): void {
@@ -203,9 +223,10 @@ async function rawRequest<T>(
   const timeoutMs = options?.timeoutMs ?? REQUEST_TIMEOUT_MS
   const timeoutController = new AbortController()
   const timer = setTimeout(() => timeoutController.abort(), timeoutMs)
-  const signal: AbortSignal = options?.signal
-    ? anyAbortSignal([options.signal, timeoutController.signal])
-    : timeoutController.signal
+  const linked = options?.signal
+    ? linkAbortSignals([options.signal, timeoutController.signal])
+    : { signal: timeoutController.signal, cleanup: () => {} }
+  const signal: AbortSignal = linked.signal
 
   const { timeoutMs: _t, allowNotModified, abortReturnsNull, errorPrefix, ...fetchInit } = options || {}
 
@@ -244,6 +265,7 @@ async function rawRequest<T>(
     throw err
   } finally {
     clearTimeout(timer)
+    linked.cleanup()
   }
 }
 
@@ -280,9 +302,23 @@ function xhrUploadFormData<T>(params: {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     let settled = false
+    const onAbortSignal = () => {
+      try {
+        xhr.abort()
+      } catch {
+        // ignore
+      }
+      fail('上传已取消')
+    }
+    const cleanupAbort = () => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbortSignal)
+      }
+    }
     const fail = (message: string) => {
       if (settled) return
       settled = true
+      cleanupAbort()
       reject(new Error(message))
     }
 
@@ -291,14 +327,7 @@ function xhrUploadFormData<T>(params: {
         fail('上传已取消')
         return
       }
-      signal.addEventListener('abort', () => {
-        try {
-          xhr.abort()
-        } catch {
-          // ignore
-        }
-        fail('上传已取消')
-      })
+      signal.addEventListener('abort', onAbortSignal, { once: true })
     }
 
     if (xhr.upload && onProgress) {
@@ -313,6 +342,7 @@ function xhrUploadFormData<T>(params: {
     xhr.onload = () => {
       if (settled) return
       settled = true
+      cleanupAbort()
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           const res = JSON.parse(xhr.responseText)
@@ -386,6 +416,18 @@ export async function clearApiCache(): Promise<void> {
     localStorage.removeItem('looseleaf_cached_transactions_v2')
     localStorage.removeItem('looseleaf_curator_profile')
   } catch {}
+  if (typeof indexedDB !== 'undefined') {
+    await new Promise<void>((resolve) => {
+      try {
+        const req = indexedDB.deleteDatabase('looseleaf_archive_db')
+        req.onsuccess = () => resolve()
+        req.onerror = () => resolve()
+        req.onblocked = () => resolve()
+      } catch {
+        resolve()
+      }
+    })
+  }
 
   if (typeof caches === 'undefined') return
 
@@ -458,6 +500,87 @@ export async function fetchEntries(params?: {
   )
 }
 
+function deriveSyncCursor(
+  headerCursor: string | null | undefined,
+  items: { updated_at?: string | null; deleted_at?: string | null }[],
+): string | null {
+  if (headerCursor && headerCursor.trim()) {
+    return headerCursor.trim()
+  }
+  let maxMs = 0
+  for (const item of items) {
+    for (const raw of [item.updated_at, item.deleted_at]) {
+      if (!raw) continue
+      const ms = Date.parse(raw)
+      if (Number.isFinite(ms) && ms > maxMs) {
+        maxMs = ms
+      }
+    }
+  }
+  return maxMs > 0 ? new Date(maxMs).toISOString() : null
+}
+
+/**
+ * 增量 / 全量拉取归档散页，带 X-Sync-Cursor 游标推导。
+ * 注：当携带 since 时同时传 include_deleted=true 以接收服务端墓碑删除记录。
+ */
+export async function fetchEntriesSync(params?: {
+  since?: string
+  signal?: AbortSignal
+}): Promise<{ items: LifeEntry[]; cursor: string | null }> {
+  const pageSize = 100
+  const maxPages = 50
+  const collected: LifeEntry[] = []
+  let headerCursor: string | null = null
+  let page = 1
+
+  while (page <= maxPages) {
+    const query = new URLSearchParams()
+    query.set('page', String(page))
+    query.set('page_size', String(pageSize))
+    if (params?.since) {
+      query.set('since', params.since)
+      query.set('include_deleted', 'true')
+    }
+
+    const resData = await rawRequest<{ entries: LifeEntry[]; total: number; cursor: string | null }>(
+      `${API_BASE}/entries?${query.toString()}`,
+      {
+        headers: { 'Content-Type': 'application/json' },
+        signal: params?.signal,
+        errorPrefix: '同步散页档案失败',
+      },
+      async (res) => {
+        const cursorHeader = page === 1 ? res.headers.get('X-Sync-Cursor') : null
+        const json = await res.json()
+        const data = json && typeof json === 'object' && 'code' in json && 'data' in json ? json.data : json
+        if (!Array.isArray(data?.entries)) {
+          throw new Error('fetchEntriesSync: 响应缺少 entries 数组')
+        }
+        return {
+          entries: data.entries as LifeEntry[],
+          total: Number(data?.total ?? data.entries.length),
+          cursor: cursorHeader,
+        }
+      },
+    )
+
+    if (page === 1 && resData.cursor) {
+      headerCursor = resData.cursor
+    }
+    collected.push(...resData.entries)
+    if (resData.entries.length < pageSize || collected.length >= resData.total) {
+      break
+    }
+    page++
+  }
+
+  return {
+    items: collected,
+    cursor: deriveSyncCursor(headerCursor, collected),
+  }
+}
+
 export async function fetchEntryById(id: number): Promise<LifeEntry> {
   return request<LifeEntry>(`${API_BASE}/entries/${id}`)
 }
@@ -482,6 +605,7 @@ export async function fetchOnThisDayEntries(): Promise<{
 export async function searchGlobalArchive(
   q: string,
   limit = 30,
+  signal?: AbortSignal,
 ): Promise<{
   query: string
   entries: LifeEntry[]
@@ -494,7 +618,7 @@ export async function searchGlobalArchive(
     query?: string
     entries?: LifeEntry[]
     wishes?: Wish[]
-  }>(`${API_BASE}/search?${params.toString()}`)
+  }>(`${API_BASE}/search?${params.toString()}`, { signal })
   return {
     query: res?.query ?? q,
     entries: Array.isArray(res?.entries) ? res.entries : [],
@@ -663,8 +787,16 @@ export async function fetchTransactionSummary(params?: {
   return request<TransactionSummary>(`${API_BASE}/transactions/summary?${query.toString()}`)
 }
 
+export async function fetchExchangeRates(refresh = false): Promise<ExchangeRatesResponse> {
+  const qs = refresh ? '?refresh=true' : ''
+  return request<ExchangeRatesResponse>(`${API_BASE}/exchange-rates${qs}`)
+}
+
 export async function createTransaction(data: {
   amount: number
+  currency?: string
+  original_amount?: number
+  exchange_rate?: number
   type: 'income' | 'expense'
   category: string
   title: string
@@ -683,6 +815,75 @@ export async function createTransaction(data: {
   return request<Transaction>(`${API_BASE}/transactions`, {
     method: 'POST',
     body: JSON.stringify(data),
+  })
+}
+
+export async function fetchInstallmentPlans(status?: string): Promise<InstallmentPlanSummary[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  return request<InstallmentPlanSummary[]>(`${API_BASE}/installment-plans${qs}`)
+}
+
+export async function fetchInstallmentPlanDetail(id: number): Promise<InstallmentPlanDetail> {
+  return request<InstallmentPlanDetail>(`${API_BASE}/installment-plans/${id}`)
+}
+
+export async function createInstallmentPlan(data: {
+  channel_code?: string
+  title: string
+  kind: 'expense'
+  principal: number
+  periods: number
+  fee_mode: string
+  fee_value: number
+  first_due_date?: string
+  repay_day?: number
+  category_name?: string
+  note?: string
+}): Promise<{ plan: InstallmentPlanSummary; items: InstallmentItem[] }> {
+  return request<{ plan: InstallmentPlanSummary; items: InstallmentItem[] }>(`${API_BASE}/installment-plans`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
+export async function payInstallmentItem(
+  itemId: number,
+  data: { paid_amount?: number; pay_account?: string; paid_at?: string } = {},
+): Promise<{ item: InstallmentItem; plan_status: string }> {
+  return request<{ item: InstallmentItem; plan_status: string }>(
+    `${API_BASE}/installment-items/${itemId}/pay`,
+    {
+      method: 'POST',
+      body: JSON.stringify(data),
+    },
+  )
+}
+
+export async function unpayInstallmentItem(
+  itemId: number,
+): Promise<{ item: InstallmentItem; plan_status: string }> {
+  return request<{ item: InstallmentItem; plan_status: string }>(
+    `${API_BASE}/installment-items/${itemId}/unpay`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  )
+}
+
+export async function settleInstallmentPlan(
+  planId: number,
+  data: { paid_amount: number; pay_account?: string; paid_at?: string },
+): Promise<void> {
+  await request(`${API_BASE}/installment-plans/${planId}/settle`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+}
+
+export async function deleteInstallmentPlan(planId: number): Promise<void> {
+  await request(`${API_BASE}/installment-plans/${planId}`, {
+    method: 'DELETE',
   })
 }
 
@@ -853,6 +1054,23 @@ export async function claimDevice(data: ClaimPayload): Promise<ClaimResult> {
   })
   markCookieSession()
   return res
+}
+
+export async function fetchTrustedDevices(): Promise<TrustedDevice[]> {
+  return request<TrustedDevice[]>(`${API_BASE}/auth/devices`)
+}
+
+export async function renameTrustedDevice(id: number | string, name: string): Promise<TrustedDevice> {
+  return request<TrustedDevice>(`${API_BASE}/auth/devices/${encodeURIComponent(String(id))}`, {
+    method: 'PUT',
+    body: JSON.stringify({ name }),
+  })
+}
+
+export async function revokeTrustedDevice(id: number | string): Promise<void> {
+  await request(`${API_BASE}/auth/devices/${encodeURIComponent(String(id))}`, {
+    method: 'DELETE',
+  })
 }
 
 // 12. 信贷渠道管理

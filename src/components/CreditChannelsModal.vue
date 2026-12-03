@@ -11,7 +11,7 @@ import type { CreditChannel } from '../types'
 import { askConfirm } from '../composables/useConfirm'
 import PaperSelect from './PaperSelect.vue'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -143,10 +143,9 @@ onMounted(() => {
   loadChannels()
 })
 
-  // MOB-P1-66：弹窗打开期间锁定背景页面滚动（此前只有灯箱锁了）
-  useBodyScrollLock(() => props.isOpen)
-  // MOB-OPT-P2 (a11y): Escape 键关闭弹窗
-  useEscapeClose(() => props.isOpen, () => emit('close'))
+const dialogRef = ref<HTMLElement | null>(null)
+useBodyScrollLock(() => props.isOpen)
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: () => emit('close') })
 </script>
 
 <template>
@@ -157,6 +156,7 @@ onMounted(() => {
     @click.self="emit('close')"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] w-full max-w-xl rounded-xs shadow-2xl p-6 sm:p-8 space-y-6 max-h-[90dvh] overflow-y-auto text-left pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
     >
       <!-- 弹窗标头 -->

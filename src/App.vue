@@ -6,15 +6,33 @@ import FooterArchive from './components/FooterArchive.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import WelcomePortal from './components/WelcomePortal.vue'
 
-// ── MOB-OPT-P0: ChunkLoadError 自动重试 + loading/error 兜底 ──────────
+// ── MOB-OPT-P0: ChunkLoadError 自动重试 + 单次安全重载兜底 ──────────
+const PRELOAD_RELOAD_KEY = 'looseleaf_preload_reload_at'
+
+function tryOneTimeChunkReload(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) || '0')
+    if (Date.now() - last < 30_000) return false
+    sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(Date.now()))
+    window.location.reload()
+    return true
+  } catch {
+    return false
+  }
+}
+
 window.addEventListener('vite:preloadError', (e: Event) => {
   e.preventDefault()
+  tryOneTimeChunkReload()
 })
 
 function retryImport<T>(loader: () => Promise<T>, retries = 2, delay = 1000): () => Promise<T> {
   return () =>
     loader().catch((err) => {
-      if (retries <= 0) throw err
+      if (retries <= 0) {
+        tryOneTimeChunkReload()
+        throw err
+      }
       return new Promise<T>((resolve) =>
         setTimeout(
           () => resolve(retryImport(loader, retries - 1, delay * 1.5)()),
@@ -93,6 +111,7 @@ import type {
   SiteConfig,
   CuratorProfile,
   SystemStatus,
+  Wish,
 } from './types'
 import { BookOpen, Wallet, Plus } from 'lucide-vue-next'
 import { parseOccurredDate, getBeijingYear } from './utils/format'
@@ -123,7 +142,8 @@ const syncProfileCache = (profile: CuratorProfile) => {
 
 // 1. 基础视图与主题模式（仅两大顶层视图：散页 home / 记账 transactions）
 const currentView = ref<'home' | 'transactions'>('home')
-const ledgerTab = ref<'ledger' | 'wishes'>('ledger')
+const ledgerTab = ref<'ledger' | 'installments' | 'wishes'>('ledger')
+const highlightedWishId = ref<number | null>(null)
 
 const mobileNavItems = computed(() => {
   const isAdmin = Boolean(getAdminToken())
@@ -261,6 +281,7 @@ const {
   addEntry,
   updateEntry,
   removeEntry,
+  clearArchiveCacheMemory,
 } = useArchive()
 
 // 3. 独立记账体系
@@ -270,6 +291,7 @@ const {
   addTransaction,
   updateTransactionItem,
   removeTransaction,
+  clearTransactionsMemory,
   txToEntry,
 } = useTransactions()
 
@@ -288,7 +310,7 @@ const openNewEntry = (kind?: 'life' | 'wish' | 'transaction') => {
 }
 
 const isStorageBackupOpen = ref(false)
-const storageBackupInitialTab = ref<'backup' | 'storage' | 'visibility'>('backup')
+const storageBackupInitialTab = ref<'backup' | 'storage' | 'visibility' | 'devices'>('backup')
 const isSearchOpen = ref(false)
 const isUpdateCheckOpen = ref(false)
 const isSessionHintOpen = ref(false)
@@ -348,16 +370,17 @@ const openUpdateCheckModal = () => {
   isUpdateCheckOpen.value = true
 }
 
-// 融合生活印记与记账的完整时间流
+// 融合生活印记与记账的完整时间流（预计算排序时间戳，避免 O(N log N) 重复 Date 解析）
 const allTimelineEntries = computed(() => {
   const txEntries = transactionsList.value.map(txToEntry)
   const combined = [...entries.value, ...txEntries]
-  combined.sort((a, b) => {
-    const timeA = parseOccurredDate(a.occurred_at).timestamp
-    const timeB = parseOccurredDate(b.occurred_at).timestamp
-    return timeB - timeA
-  })
   return combined
+    .map((item) => ({
+      item,
+      ts: parseOccurredDate(item.occurred_at).timestamp,
+    }))
+    .sort((a, b) => b.ts - a.ts)
+    .map((w) => w.item)
 })
 
 const availableAlmanacYears = computed(() => {
@@ -454,7 +477,12 @@ const closeEntryDetail = () => {
   }
 }
 
-const openStorageBackupModal = (tab: 'backup' | 'storage' | 'visibility' = 'backup') => {
+const handleSearchSelectWish = (wish: Wish) => {
+  highlightedWishId.value = wish.id
+  navigateTo('wishes')
+}
+
+const openStorageBackupModal = (tab: 'backup' | 'storage' | 'visibility' | 'devices' = 'backup') => {
   if (!getAdminToken()) {
     handleRequestAuth()
     return
@@ -491,10 +519,9 @@ const handleEntryDeleted = (id: number) => {
   wishesRefreshKey.value++
 }
 
-const handleTxCreated = async (tx: Transaction) => {
+const handleTxCreated = (tx: Transaction) => {
   addTransaction(tx)
   txRefreshKey.value++
-  await loadProfileShared(true)
 }
 
 const handleTxUpdated = (tx: Transaction) => {
@@ -617,39 +644,32 @@ const handleHashChange = async () => {
   }
 }
 
+const handleCredentialCleared = () => {
+  clearTransactionsMemory()
+  // 被动失权或退出登录时，清掉内存中的私密记录与个人快照
+  clearArchiveCacheMemory()
+  if (selectedEntry.value?.is_private) {
+    selectedEntry.value = null
+  }
+}
+
 const handleAuthExpired = () => {
+  handleCredentialCleared()
   isSessionHintOpen.value = true
 }
 
 onMounted(async () => {
+  window.addEventListener('looseleaf-credential-cleared', handleCredentialCleared)
   window.addEventListener('looseleaf-auth-expired', handleAuthExpired)
 
-  const sessionTask = refreshSessionState()
-  const transactionsTask = sessionTask.then((isAdmin) => {
-    if (isAdmin || Boolean(getAdminToken())) return loadRemoteTransactions()
-    return undefined
-  })
-
-  const bootTasks = Promise.allSettled([
-    loadCategories(),
-    loadRemoteEntries(),
+  // 先并行获取会话态、公开板块配置与系统状态，避免访客在未知权限下误判深链或打无效 403 请求
+  const [sessionRes, cfgRes] = await Promise.allSettled([
+    refreshSessionState(),
     fetchSiteConfig(),
-    loadProfileShared(),
     loadSystemStatusShared(),
-    transactionsTask,
   ])
 
-  const isSessionAdmin = await sessionTask
-  if (isSessionAdmin && systemStatus.value?.initialized !== false) {
-    markEnteredArchive()
-    hasEnteredArchive.value = true
-  }
-  await handleHashChange()
-  window.addEventListener('hashchange', handleHashChange)
-
-  const results = await bootTasks
-  const cfgRes = results[2]
-
+  const isSessionAdmin = sessionRes.status === 'fulfilled' ? Boolean(sessionRes.value) : Boolean(getAdminToken())
   if (cfgRes.status === 'fulfilled' && cfgRes.value) {
     const cfg = cfgRes.value
     siteConfig.value = cfg
@@ -660,6 +680,23 @@ onMounted(async () => {
     markEnteredArchive()
     hasEnteredArchive.value = true
   }
+
+  await handleHashChange()
+  window.addEventListener('hashchange', handleHashChange)
+
+  const pubMods = siteConfig.value?.public_modules ?? []
+  const followUpTasks: Promise<unknown>[] = []
+  if (isSessionAdmin || pubMods.includes('entries')) {
+    followUpTasks.push(loadRemoteEntries())
+  }
+  if (isSessionAdmin || pubMods.includes('profile')) {
+    followUpTasks.push(loadProfileShared())
+  }
+  if (isSessionAdmin) {
+    followUpTasks.push(loadCategories())
+    followUpTasks.push(loadRemoteTransactions())
+  }
+  await Promise.allSettled(followUpTasks)
 
   lastDataRefreshAt = Date.now()
   lastDataRefreshedAsAdmin = Boolean(getAdminToken())
@@ -674,6 +711,7 @@ const handleProfileUpdatedEvent = ((e: CustomEvent) => {
 }) as EventListener
 
 onUnmounted(() => {
+  window.removeEventListener('looseleaf-credential-cleared', handleCredentialCleared)
   window.removeEventListener('looseleaf-auth-expired', handleAuthExpired)
   window.removeEventListener('looseleaf-profile-updated', handleProfileUpdatedEvent)
   window.removeEventListener('hashchange', handleHashChange)
@@ -825,13 +863,15 @@ watch(() => siteConfig.value?.public_modules, () => {
         @openAdd="openNewEntry()"
       />
 
-      <!-- 2. 记账视图 (Ledger)：日常流水 + 内嵌心愿单 -->
+      <!-- 2. 记账视图 (Ledger)：日常流水 + 分期计划 + 内嵌心愿单 -->
       <TransactionsView
         v-else-if="currentView === 'transactions'"
         :refreshKey="txRefreshKey"
         :wishesRefreshKey="wishesRefreshKey"
         :initialTab="ledgerTab"
-        @tabChange="(tab: 'ledger' | 'wishes') => (ledgerTab = tab)"
+        :highlightedWishId="highlightedWishId"
+        @tabChange="(tab: 'ledger' | 'installments' | 'wishes') => (ledgerTab = tab)"
+        @clearWishHighlight="highlightedWishId = null"
         @openAdd="(kind?: 'transaction' | 'wish') => openNewEntry(kind || 'transaction')"
         @transactionDeleted="handleTxDeleted"
         @transactionUpdated="handleTxUpdated"
@@ -847,10 +887,10 @@ watch(() => siteConfig.value?.public_modules, () => {
       @openWelcome="handleReturnToWelcome"
     />
 
-    <!-- 全局快捷新增浮动操作按钮 -->
+    <!-- 全局快捷新增浮动操作按钮（仅主理人登录态可见） -->
     <div class="md:hidden h-0" />
     <aside
-      v-if="!anyModalOpen"
+      v-if="Boolean(getAdminToken()) && !anyModalOpen"
       aria-label="快捷操作"
       class="fixed z-40"
       style="bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)); right: calc(1.5rem + env(safe-area-inset-right, 0px));"
@@ -896,6 +936,8 @@ watch(() => siteConfig.value?.public_modules, () => {
       :entries="entries"
       @close="isSearchOpen = false"
       @selectEntry="openEntryDetail"
+      @selectWish="handleSearchSelectWish"
+      @selectTransaction="() => navigateTo('transactions')"
     />
 
     <!-- 2. 存储设置与全量灾备中枢 -->

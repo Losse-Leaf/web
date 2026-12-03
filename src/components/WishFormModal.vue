@@ -13,7 +13,7 @@ import PaperDatePicker from './PaperDatePicker.vue'
 import ImageUploader from './ImageUploader.vue'
 import PrivacyToggle from './PrivacyToggle.vue'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -150,15 +150,14 @@ const handleSubmit = async () => {
   // 提交中禁止用户侧关闭（背景/X/取消/Escape）：关闭会卸载弹窗并触发 ImageUploader
   // 的 cleanupUploads，把在途 PUT 正在绑定的参考图当孤儿回收 ⇒ 图片死链。
   // 成功路径的 emit('close') 发生在 finally 复位之前，必须直接 emit、绕过本守卫。
+  const dialogRef = ref<HTMLElement | null>(null)
   const handleClose = () => {
     if (isSubmitting.value) return
     emit('close')
   }
 
-  // MOB-P1-66：弹窗打开期间锁定背景页面滚动（此前只有灯箱锁了）
   useBodyScrollLock(() => props.isOpen)
-  // MOB-OPT-P2 (a11y): LIFO Escape 键关闭弹窗
-  useEscapeClose(() => props.isOpen, handleClose)
+  useFocusTrap(dialogRef, () => props.isOpen, { onEscape: handleClose })
 </script>
 
 <template>
@@ -169,6 +168,7 @@ const handleSubmit = async () => {
     @click.self="handleClose"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] w-full max-w-lg rounded-xs shadow-2xl p-6 sm:p-8 space-y-6 max-h-[90dvh] overflow-y-auto text-left pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
     >
       <!-- 弹窗标头 -->

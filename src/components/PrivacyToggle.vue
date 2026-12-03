@@ -38,7 +38,7 @@ const descId = useId()
       :aria-labelledby="labelId"
       :aria-describedby="descId"
       @click="emit('update:modelValue', !modelValue)"
-      class="w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0"
+      class="w-10 h-5 min-w-0 min-h-0 rounded-full transition-colors p-0.5 cursor-pointer shrink-0"
       :class="modelValue ? 'bg-[var(--ink-primary)]' : 'bg-[var(--border-strong)]'"
     >
       <span

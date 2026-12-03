@@ -25,6 +25,17 @@
     <!-- MOB-OPT-P1：Web App Manifest（Android 添加到主屏幕 / PWA 安装） -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>散页 · 个人生活志</title>
+    <script>
+      !(function () {
+        try {
+          var saved = localStorage.getItem('looseleaf_theme_mode');
+          var dark = saved === 'darkroom' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (dark) {
+            document.documentElement.classList.add('darkroom', 'dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-[#f9f8f5] text-[#181716] min-h-screen selection:bg-[#a24f2b]/15 selection:text-[#a24f2b]">
     <div id="app"></div>

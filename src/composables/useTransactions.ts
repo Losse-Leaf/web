@@ -78,11 +78,13 @@ export function useTransactions() {
   }
 
   const addTransaction = (tx: Transaction) => {
+    txFetchSeq += 1
     transactions.value = sortTransactionsDesc([tx, ...transactions.value.filter((t) => t.id !== tx.id)])
     throttledSaveTransactions(transactions.value)
   }
 
   const updateTransactionItem = (tx: Transaction) => {
+    txFetchSeq += 1
     const idx = transactions.value.findIndex((t) => t.id === tx.id)
     if (idx !== -1) {
       const next = [...transactions.value]
@@ -93,8 +95,18 @@ export function useTransactions() {
   }
 
   const removeTransaction = (id: number) => {
+    txFetchSeq += 1
     transactions.value = transactions.value.filter((t) => t.id !== id)
     throttledSaveTransactions(transactions.value)
+  }
+
+  const clearTransactionsMemory = () => {
+    txFetchSeq += 1
+    if (saveTxTimer) {
+      clearTimeout(saveTxTimer)
+      saveTxTimer = null
+    }
+    transactions.value = []
   }
 
   return {
@@ -103,6 +115,7 @@ export function useTransactions() {
     addTransaction,
     updateTransactionItem,
     removeTransaction,
+    clearTransactionsMemory,
     txToEntry,
   }
 }

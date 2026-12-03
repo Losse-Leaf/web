@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { RefreshCw } from 'lucide-vue-next'
 import type { CreditChannel, Wish } from '../../types'
 import { useCategories } from '../../composables/useCategories'
 import { formatMoney } from '../../utils/format'
+import { ALL_CURRENCIES, currencyInfo, formatRate, isForeignCurrency, lookupRateToCny } from '../../utils/currency'
 import PaperSelect from '../PaperSelect.vue'
 import PaperDatePicker from '../PaperDatePicker.vue'
 
 const props = defineProps<{
   txAmount: string
+  txCurrency: string
+  txExchangeRate: string
+  txCnyAmount: string
+  exchangeRates: Record<string, number>
+  isRefreshingRates?: boolean
   txType: 'expense' | 'income'
   txCategory: string
   title: string
@@ -25,6 +32,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:txAmount', val: string): void
+  (e: 'update:txCurrency', val: string): void
+  (e: 'update:txExchangeRate', val: string): void
+  (e: 'update:txCnyAmount', val: string): void
+  (e: 'refreshRates'): void
   (e: 'update:txType', val: 'expense' | 'income'): void
   (e: 'update:txCategory', val: string): void
   (e: 'update:title', val: string): void
@@ -45,6 +56,19 @@ const {
   openCategoryManager,
 } = useCategories()
 
+const isForeign = computed(() => isForeignCurrency(props.txCurrency))
+const activeCurrencyInfo = computed(() => currencyInfo(props.txCurrency))
+const currencyOptions = computed(() =>
+  ALL_CURRENCIES.map((c) => ({
+    value: c.code,
+    label: `${c.code} · ${c.name}`,
+    badge: c.symbol.trim(),
+  })),
+)
+const referenceRateText = computed(() =>
+  formatRate(lookupRateToCny(props.txCurrency, props.exchangeRates)),
+)
+
 const currentTxCategories = computed(() =>
   props.txType === 'income' ? incomeCategories.value : expenseCategories.value,
 )
@@ -55,7 +79,8 @@ const hasLegacySelectedCategory = computed(() => {
 })
 
 const calculatedMonthlyPay = computed(() => {
-  const amtFloat = parseFloat(props.txAmount)
+  const src = isForeign.value ? props.txCnyAmount : props.txAmount
+  const amtFloat = parseFloat(src)
   if (isNaN(amtFloat) || amtFloat <= 0) return '0.00'
   const cents = Math.floor((amtFloat * 100) / (props.installmentMonths || 1))
   return (cents / 100).toFixed(2)
@@ -64,20 +89,34 @@ const calculatedMonthlyPay = computed(() => {
 
 <template>
   <div class="space-y-5">
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
       <div class="space-y-1.5">
-        <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">金额 (¥) *</label>
+        <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">币种</label>
+        <PaperSelect
+          :modelValue="txCurrency"
+          @update:modelValue="emit('update:txCurrency', $event)"
+          :options="currencyOptions"
+          :disabled="isInstallment"
+        />
+      </div>
+
+      <div class="space-y-1.5">
+        <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">
+          {{ isForeign ? `原币金额 (${activeCurrencyInfo.code}) *` : '金额 (¥) *' }}
+        </label>
         <div class="relative">
-          <span class="absolute left-3 top-2.5 text-sm font-mono-archive text-[var(--ink-muted)]">¥</span>
+          <span class="absolute left-3 top-2.5 text-xs font-mono-archive text-[var(--ink-muted)] select-none">
+            {{ activeCurrencyInfo.symbol }}
+          </span>
           <input
             :value="txAmount"
             @input="emit('update:txAmount', ($event.target as HTMLInputElement).value)"
             type="number"
-            step="0.01"
+            :step="activeCurrencyInfo.decimals === 0 ? '1' : '0.01'"
             min="0.01"
             required
             placeholder="0.00"
-            class="w-full pl-7 pr-3 py-2 text-lg font-mono-archive bg-transparent border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none"
+            class="w-full pl-9 pr-3 py-2 text-lg font-mono-archive bg-transparent border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none"
             autofocus
           />
         </div>
@@ -103,6 +142,49 @@ const calculatedMonthlyPay = computed(() => {
             收入
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- 外币汇率与人民币入账折算 -->
+    <div
+      v-if="isForeign"
+      class="p-3 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono-archive"
+    >
+      <div class="space-y-1">
+        <div class="flex items-center justify-between">
+          <label class="text-[var(--ink-muted)]">汇率 (1 {{ txCurrency }} → CNY)</label>
+          <button
+            type="button"
+            @click="emit('refreshRates')"
+            :disabled="isRefreshingRates"
+            class="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
+            title="刷新实时参考汇率"
+          >
+            <RefreshCw class="w-3 h-3" :class="isRefreshingRates ? 'animate-spin' : ''" />
+            <span>参考 {{ referenceRateText }}</span>
+          </button>
+        </div>
+        <input
+          :value="txExchangeRate"
+          @input="emit('update:txExchangeRate', ($event.target as HTMLInputElement).value)"
+          type="number"
+          step="0.000001"
+          min="0.000001"
+          class="w-full px-2.5 py-1.5 bg-[var(--bg-archive)] border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none tabular-nums"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label class="block text-[var(--ink-muted)]">折合人民币入账 (¥)</label>
+        <input
+          :value="txCnyAmount"
+          @input="emit('update:txCnyAmount', ($event.target as HTMLInputElement).value)"
+          type="number"
+          step="0.01"
+          min="0.01"
+          placeholder="0.00"
+          class="w-full px-2.5 py-1.5 bg-[var(--bg-archive)] border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none tabular-nums font-medium"
+        />
       </div>
     </div>
 
@@ -205,18 +287,18 @@ const calculatedMonthlyPay = computed(() => {
     </div>
 
     <!-- 分期付款支持 -->
-    <div class="p-3 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 space-y-2.5 transition-opacity" :class="txType === 'expense' ? '' : 'opacity-50 pointer-events-none'">
+    <div class="p-3 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/30 space-y-2.5 transition-opacity" :class="txType === 'expense' && !isForeign ? '' : 'opacity-50 pointer-events-none'">
       <div class="flex items-center gap-2">
         <input
           id="isInstallmentCheckbox"
           :checked="isInstallment"
           @change="emit('update:isInstallment', ($event.target as HTMLInputElement).checked)"
           type="checkbox"
-          :disabled="txType !== 'expense' || creditChannels.length === 0"
+          :disabled="txType !== 'expense' || creditChannels.length === 0 || isForeign"
           class="rounded-xs cursor-pointer accent-[var(--ink-primary)] disabled:opacity-40 disabled:cursor-not-allowed"
         />
-        <label for="isInstallmentCheckbox" class="text-xs font-mono-archive text-[var(--ink-primary)] cursor-pointer select-none" :class="creditChannels.length === 0 ? 'opacity-40' : ''">
-          分期付款 (花呗 / 京东白条 / 信用卡等信贷渠道)
+        <label for="isInstallmentCheckbox" class="text-xs font-mono-archive text-[var(--ink-primary)] cursor-pointer select-none" :class="creditChannels.length === 0 || isForeign ? 'opacity-40' : ''">
+          分期付款 (花呗 / 京东白条 / 信用卡等信贷渠道{{ isForeign ? ' · 仅支持人民币' : '' }})
         </label>
       </div>
 
@@ -224,7 +306,7 @@ const calculatedMonthlyPay = computed(() => {
         请先在信贷渠道管理添加分期渠道
       </p>
 
-      <div class="space-y-3 pt-1 text-xs font-mono-archive transition-opacity" :class="txType === 'expense' && isInstallment && creditChannels.length > 0 ? '' : 'opacity-50 pointer-events-none'">
+      <div class="space-y-3 pt-1 text-xs font-mono-archive transition-opacity" :class="txType === 'expense' && isInstallment && creditChannels.length > 0 && !isForeign ? '' : 'opacity-50 pointer-events-none'">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="block text-[var(--ink-muted)] mb-1">分期渠道</label>
@@ -232,7 +314,7 @@ const calculatedMonthlyPay = computed(() => {
               :modelValue="installmentChannel"
               @update:modelValue="emit('update:installmentChannel', $event)"
               size="sm"
-              :disabled="txType !== 'expense' || !isInstallment || creditChannels.length === 0"
+              :disabled="txType !== 'expense' || !isInstallment || creditChannels.length === 0 || isForeign"
               :options="
                 creditChannels.map((ch) => ({
                   value: ch.code,
@@ -249,7 +331,7 @@ const calculatedMonthlyPay = computed(() => {
                 :key="m"
                 type="button"
                 @click="emit('update:installmentMonths', m)"
-                :disabled="txType !== 'expense' || !isInstallment || creditChannels.length === 0"
+                :disabled="txType !== 'expense' || !isInstallment || creditChannels.length === 0 || isForeign"
                 class="flex-1 py-1 text-xs border rounded-xs transition-colors cursor-pointer text-center"
                 :class="installmentMonths === m ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-archive)] font-medium' : 'border-[var(--border-subtle)] text-[var(--ink-muted)]'"
               >

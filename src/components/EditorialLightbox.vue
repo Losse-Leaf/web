@@ -2,7 +2,7 @@
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { X, Camera, MapPin, Calendar } from 'lucide-vue-next'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -87,25 +87,27 @@ const onTouchEnd = () => {
   swipeY.value = 0
 }
 
+const dialogRef = ref<HTMLElement | null>(null)
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, () => emit('close'))
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: () => emit('close') })
 
 watch(
-  () => props.isOpen,
-  (open) => {
+  () => [props.isOpen, imageStageRef.value] as const,
+  ([open, el], _old, onCleanup) => {
     if (open) {
       reset()
     }
     // 捏合缩放/放大平移需要 preventDefault，touchmove 监听必须 non-passive：
     // Vue 的 .passive 修饰符会让 preventDefault 变成 no-op（浏览器忽略并告警），
     // iOS 上双指捏合会同时缩放整个页面。touchstart 保持 passive 不影响。
-    const el = imageStageRef.value
-    if (el) {
-      if (open) el.addEventListener('touchmove', onTouchMove, { passive: false })
-      else el.removeEventListener('touchmove', onTouchMove)
+    if (open && el) {
+      el.addEventListener('touchmove', onTouchMove, { passive: false })
+      onCleanup(() => {
+        el.removeEventListener('touchmove', onTouchMove)
+      })
     }
   },
-  { immediate: true }
+  { immediate: true, flush: 'post' }
 )
 
 onBeforeUnmount(() => {
@@ -116,6 +118,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     v-if="isOpen"
+    ref="dialogRef"
     role="dialog"
     aria-modal="true"
     aria-label="暗房底片灯箱"
@@ -154,7 +157,6 @@ onBeforeUnmount(() => {
           opacity: swipeY > 0 ? Math.max(0.3, 1 - swipeY / 400) : 1
         }"
         @touchstart.passive="onTouchStart"
-        @touchmove="onTouchMove"
         @touchend="onTouchEnd"
         @touchcancel="onTouchEnd"
       >

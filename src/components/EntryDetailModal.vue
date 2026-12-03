@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { X, Edit2, Trash2, Check, AlertTriangle, LayoutGrid, Rows3 } from 'lucide-vue-next'
+import { X, Edit2, Trash2, Check, AlertTriangle, LayoutGrid, Rows3, MapPin, Loader2 } from 'lucide-vue-next'
 import ImageUploader from './ImageUploader.vue'
 import PaperSelect from './PaperSelect.vue'
 import PaperDatePicker from './PaperDatePicker.vue'
@@ -8,6 +8,7 @@ import EditorialLightbox from './EditorialLightbox.vue'
 import PrivacyToggle from './PrivacyToggle.vue'
 import EntryCategoryPicker from './EntryCategoryPicker.vue'
 import { updateLifeEntry, deleteLifeEntry, getAdminToken } from '../utils/api'
+import { reverseGeocodeCoordinates } from '../utils/exifReader'
 import { getEntryBadgeClass } from '../utils/entryCategoryStyle'
 import {
   getEntryCategoryAccent,
@@ -25,7 +26,7 @@ import {
 } from '../utils/format'
 import { showAlert } from '../composables/useConfirm'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   entry: LifeEntry | null
@@ -55,16 +56,44 @@ const editOccurredAt = ref('')
 const editIsPrivate = ref(false)
 const editAttachmentIds = ref<number[]>([])
 const userEditedTime = ref(false)
-const userEditedLocation = ref(false)
+const editExifCoords = ref<{ latitude: number; longitude: number } | null>(null)
+const isResolvingEditGps = ref(false)
+const editGpsError = ref('')
 const editHadPhotosOnStart = ref(false)
 const imageUploaderRef = ref<InstanceType<typeof ImageUploader> | null>(null)
+const dialogRef = ref<HTMLElement | null>(null)
 
-const handleEditExifExtracted = (meta: { occurredAt?: string; location?: string }) => {
+const handleEditExifExtracted = (meta: {
+  occurredAt?: string
+  coords?: { latitude: number; longitude: number }
+}) => {
   if (meta.occurredAt && !editHadPhotosOnStart.value && !userEditedTime.value) {
     editOccurredAt.value = meta.occurredAt
   }
-  if (meta.location && (!editLocation.value.trim() || !userEditedLocation.value)) {
-    editLocation.value = meta.location
+  if (meta.coords) {
+    editExifCoords.value = meta.coords
+    editGpsError.value = ''
+  }
+}
+
+const resolveEditLocationFromGps = async () => {
+  if (!editExifCoords.value || isResolvingEditGps.value) return
+  isResolvingEditGps.value = true
+  editGpsError.value = ''
+  try {
+    const resolved = await reverseGeocodeCoordinates(
+      editExifCoords.value.latitude,
+      editExifCoords.value.longitude,
+    )
+    if (resolved) {
+      editLocation.value = resolved
+    } else {
+      editGpsError.value = '未能解析出具体地点，请手动填写'
+    }
+  } catch {
+    editGpsError.value = '逆地理编码失败，请手动填写'
+  } finally {
+    isResolvingEditGps.value = false
   }
 }
 
@@ -87,7 +116,9 @@ const startEdit = () => {
   editAttachmentIds.value = (props.entry.attachments || []).map((a) => a.id)
   editHadPhotosOnStart.value = (props.entry.attachments || []).length > 0
   userEditedTime.value = false
-  userEditedLocation.value = Boolean(editLocation.value.trim())
+  editExifCoords.value = null
+  isResolvingEditGps.value = false
+  editGpsError.value = ''
 
   editOccurredAt.value = props.entry.occurred_at
     ? `${parseOccurredDate(props.entry.occurred_at).dateKey}T${parseOccurredDate(props.entry.occurred_at).time}`
@@ -152,7 +183,6 @@ const handleDelete = async () => {
     isSubmitting.value = true
     await deleteLifeEntry(props.entry.id)
     emit('deleted', props.entry.id)
-    emit('close')
   } catch (err: any) {
     await showAlert({ title: '删除失败', message: err.message || '删除失败', danger: true })
   } finally {
@@ -191,7 +221,7 @@ const openImageLightbox = (url: string) => {
 }
 
 useBodyScrollLock(() => !!props.entry)
-useEscapeClose(() => Boolean(props.entry), handleClose)
+useFocusTrap(dialogRef, () => Boolean(props.entry), { onEscape: handleClose })
 </script>
 
 <template>
@@ -204,6 +234,7 @@ useEscapeClose(() => Boolean(props.entry), handleClose)
     @click.self="handleClose"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] shadow-[0_20px_60px_rgba(0,0,0,0.15)] w-full max-w-2xl max-h-[88dvh] sm:max-h-[92vh] overflow-y-auto rounded-xs p-4 sm:p-10 text-left relative transition-all pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
     >
       <!-- 顶部关闭与操作工具栏 -->
@@ -350,13 +381,26 @@ useEscapeClose(() => Boolean(props.entry), handleClose)
           </div>
 
           <div class="space-y-1.5">
-            <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">地点</label>
+            <div class="flex items-center justify-between gap-2">
+              <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">地点</label>
+              <button
+                v-if="editExifCoords"
+                type="button"
+                :disabled="isResolvingEditGps"
+                @click="resolveEditLocationFromGps"
+                class="inline-flex items-center gap-1 text-[11px] font-mono-archive text-[var(--accent-warm)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
+              >
+                <Loader2 v-if="isResolvingEditGps" class="w-3 h-3 animate-spin" />
+                <MapPin v-else class="w-3 h-3" />
+                <span>{{ isResolvingEditGps ? '解析中...' : '从照片 GPS 解析地点' }}</span>
+              </button>
+            </div>
             <input
               v-model="editLocation"
-              @input="userEditedLocation = Boolean(editLocation.trim())"
               type="text"
               class="w-full px-3 py-2 text-xs font-serif-editorial bg-transparent border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none"
             />
+            <p v-if="editGpsError" class="text-[11px] font-mono-archive text-amber-600">{{ editGpsError }}</p>
           </div>
         </div>
 

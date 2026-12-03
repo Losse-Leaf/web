@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { X, Check } from 'lucide-vue-next'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { X, Check, MapPin, Loader2 } from 'lucide-vue-next'
 import ImageUploader from './ImageUploader.vue'
 import PaperDatePicker from './PaperDatePicker.vue'
 import PrivacyToggle from './PrivacyToggle.vue'
@@ -12,6 +12,7 @@ import {
   createTransaction,
   createWish,
   fetchEntryById,
+  fetchExchangeRates,
   fetchWishes,
   fetchCreditChannels,
   getAdminToken,
@@ -24,6 +25,17 @@ import {
   parseYuanToCents,
 } from '../utils/format'
 import {
+  DEFAULT_RATES_TO_CNY,
+  computeExchangeRate,
+  convertToCnyCents,
+  formatRate,
+  isForeignCurrency,
+  lookupRateToCny,
+  normalizeCurrency,
+  roundRate6,
+} from '../utils/currency'
+import { reverseGeocodeCoordinates } from '../utils/exifReader'
+import {
   normalizeEntryCategory,
   type EntryGalleryCategory,
   type LifeEntry,
@@ -32,7 +44,7 @@ import {
   type CreditChannel,
 } from '../types'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 export type EntryKind = 'life' | 'wish' | 'transaction'
 
@@ -61,6 +73,7 @@ const isSubmitting = ref(false)
 const errorMsg = ref<string | null>(null)
 
 // 基础表单状态
+const dialogRef = ref<HTMLElement | null>(null)
 const entryCategory = ref<EntryGalleryCategory>('')
 const title = ref('')
 const content = ref('')
@@ -69,14 +82,41 @@ const occurredAt = ref(getBeijingDateTimeString())
 const isPrivate = ref(false)
 const attachmentIds = ref<number[]>([])
 const userEditedTime = ref(false)
-const userEditedLocation = ref(false)
+const exifCoords = ref<{ latitude: number; longitude: number } | null>(null)
+const isResolvingGps = ref(false)
+const gpsError = ref('')
 
-const handleExifExtracted = (meta: { occurredAt?: string; location?: string }) => {
+const handleExifExtracted = (meta: {
+  occurredAt?: string
+  coords?: { latitude: number; longitude: number }
+}) => {
   if (meta.occurredAt && !userEditedTime.value) {
     occurredAt.value = meta.occurredAt
   }
-  if (meta.location && (!userEditedLocation.value || !location.value.trim())) {
-    location.value = meta.location
+  if (meta.coords) {
+    exifCoords.value = meta.coords
+    gpsError.value = ''
+  }
+}
+
+const resolveLocationFromPhotoGps = async () => {
+  if (!exifCoords.value || isResolvingGps.value) return
+  isResolvingGps.value = true
+  gpsError.value = ''
+  try {
+    const resolved = await reverseGeocodeCoordinates(
+      exifCoords.value.latitude,
+      exifCoords.value.longitude,
+    )
+    if (resolved) {
+      location.value = resolved
+    } else {
+      gpsError.value = '未能从坐标解析出具体地点，请手动输入'
+    }
+  } catch {
+    gpsError.value = '逆地理编码服务暂时不可用，请手动输入'
+  } finally {
+    isResolvingGps.value = false
   }
 }
 
@@ -105,7 +145,13 @@ const saveDraftToStorage = () => {
   if (!props.isOpen || isResettingForm) return
   if (selectedKind.value === 'transaction') return
   const hasContent = Boolean(title.value.trim() || content.value.trim())
-  if (!hasContent) return
+  if (!hasContent) {
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY)
+    } catch {}
+    hasRestoredDraft.value = false
+    return
+  }
   const draft: EntryDraftPayload = {
     title: title.value,
     content: content.value,
@@ -181,13 +227,90 @@ const wishKind = ref<'item' | 'travel' | 'milestone'>('item')
 const wishBudgetYuan = ref('')
 const wishSpec = ref('')
 const wishTargetDate = ref('')
+const wishPlantedAt = ref('')
 
-// 账目模式状态
+// 账目模式状态（含多币种与汇率）
 const txAmount = ref<string>('')
+const txCurrency = ref<string>('CNY')
+const txExchangeRate = ref<string>('1')
+const txCnyAmount = ref<string>('')
+const exchangeRates = ref<Record<string, number>>({ ...DEFAULT_RATES_TO_CNY })
+const isRefreshingRates = ref(false)
 const txType = ref<'expense' | 'income'>('expense')
 const txCategory = ref<string>('餐饮')
 const txPaymentMethod = ref<string>('')
 const txNote = ref<string>('')
+
+const loadExchangeRates = async (force = false) => {
+  if (!getAdminToken() || isRefreshingRates.value) return
+  isRefreshingRates.value = true
+  try {
+    const res = await fetchExchangeRates(force)
+    if (res?.rates && typeof res.rates === 'object') {
+      exchangeRates.value = { ...DEFAULT_RATES_TO_CNY, ...res.rates }
+      if (isForeignCurrency(txCurrency.value)) {
+        const refRate = lookupRateToCny(txCurrency.value, exchangeRates.value)
+        txExchangeRate.value = formatRate(refRate)
+        const parsed = parseYuanToCents(txAmount.value, { allowZero: false })
+        if (parsed.ok) {
+          txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to fetch exchange rates:', err)
+  } finally {
+    isRefreshingRates.value = false
+  }
+}
+
+const handleTxAmountUpdate = (val: string) => {
+  txAmount.value = val
+  if (!isForeignCurrency(txCurrency.value)) return
+  const parsed = parseYuanToCents(val, { allowZero: false })
+  const r = Number(txExchangeRate.value)
+  const effRate = Number.isFinite(r) && r > 0 ? r : lookupRateToCny(txCurrency.value, exchangeRates.value)
+  if (parsed.ok) {
+    txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, effRate))
+  } else {
+    txCnyAmount.value = ''
+  }
+}
+
+const handleTxCurrencyUpdate = (nextCode: string) => {
+  const norm = normalizeCurrency(nextCode)
+  txCurrency.value = norm
+  if (norm === 'CNY') {
+    if (txCnyAmount.value) txAmount.value = txCnyAmount.value
+    txExchangeRate.value = '1'
+  } else {
+    isInstallment.value = false
+    const refRate = lookupRateToCny(norm, exchangeRates.value)
+    txExchangeRate.value = formatRate(refRate)
+    const parsed = parseYuanToCents(txAmount.value, { allowZero: false })
+    if (parsed.ok) {
+      txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, refRate))
+    }
+  }
+}
+
+const handleTxRateUpdate = (val: string) => {
+  txExchangeRate.value = val
+  const parsed = parseYuanToCents(txAmount.value, { allowZero: false })
+  const r = Number(val)
+  if (parsed.ok && Number.isFinite(r) && r > 0) {
+    txCnyAmount.value = centsToInputYuan(convertToCnyCents(parsed.cents, r))
+  }
+}
+
+const handleTxCnyUpdate = (val: string) => {
+  txCnyAmount.value = val
+  const orig = parseYuanToCents(txAmount.value, { allowZero: false })
+  const cny = parseYuanToCents(val, { allowZero: false })
+  if (orig.ok && cny.ok) {
+    txExchangeRate.value = formatRate(computeExchangeRate(cny.cents, orig.cents))
+  }
+}
 
 // 关联数据
 const availableWishes = ref<Wish[]>([])
@@ -253,9 +376,13 @@ watch(
       loadCategories()
       loadAvailableWishes()
       loadCreditChannelsList()
-      selectedKind.value = normalizeKind(initKind)
+      void loadExchangeRates(false)
+      const targetKind = normalizeKind(initKind)
+      selectedKind.value = targetKind
       hasRestoredDraft.value = false
-      restoreDraftFromStorage()
+      if (targetKind !== 'transaction') {
+        restoreDraftFromStorage()
+      }
       errorMsg.value = null
     }
   },
@@ -272,6 +399,13 @@ const scheduleSaveDraft = () => {
     saveDraftToStorage()
   }, 250)
 }
+
+onBeforeUnmount(() => {
+  if (draftSaveTimer !== null) {
+    window.clearTimeout(draftSaveTimer)
+    draftSaveTimer = null
+  }
+})
 
 watch(
   [title, content, location, selectedKind, entryCategory],
@@ -321,9 +455,14 @@ const resetForm = () => {
   occurredAt.value = getBeijingDateTimeString()
   attachmentIds.value = []
   userEditedTime.value = false
-  userEditedLocation.value = false
+  exifCoords.value = null
+  isResolvingGps.value = false
+  gpsError.value = ''
   isPrivate.value = false
   txAmount.value = ''
+  txCurrency.value = 'CNY'
+  txExchangeRate.value = '1'
+  txCnyAmount.value = ''
   txType.value = 'expense'
   txCategory.value = expenseCategories.value[0] || '餐饮'
   txPaymentMethod.value = paymentMethods.value[0] || ''
@@ -336,6 +475,7 @@ const resetForm = () => {
   wishBudgetYuan.value = ''
   wishSpec.value = ''
   wishTargetDate.value = ''
+  wishPlantedAt.value = ''
   errorMsg.value = null
   isSubmitting.value = false
   isResettingForm = false
@@ -352,7 +492,7 @@ const handleClose = () => {
 }
 
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, handleClose)
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: handleClose })
 
 const currentKindMeta = computed(() => {
   return kindOptions.find((o) => o.key === selectedKind.value) || kindOptions[0]
@@ -369,14 +509,30 @@ const handleSubmit = async () => {
 
   // 1. 提交账目 (Transaction)
   if (selectedKind.value === 'transaction') {
-    const parsedAmt = parseYuanToCents(txAmount.value, { fieldLabel: '金额' })
-    if (!parsedAmt.ok) {
-      errorMsg.value = parsedAmt.error
+    const isForeign = isForeignCurrency(txCurrency.value)
+    const parsedOrig = parseYuanToCents(txAmount.value, {
+      fieldLabel: isForeign ? '原币金额' : '金额',
+    })
+    if (!parsedOrig.ok) {
+      errorMsg.value = parsedOrig.error
       return
     }
-    const amountInCents = parsedAmt.cents
+    const originalAmount = parsedOrig.cents
+    let amountInCents = originalAmount
+    let rateVal = 1.0
+    if (isForeign) {
+      const parsedCny = parseYuanToCents(txCnyAmount.value, { fieldLabel: '折合人民币金额' })
+      if (!parsedCny.ok) {
+        errorMsg.value = parsedCny.error
+        return
+      }
+      amountInCents = parsedCny.cents
+      const r = Number(txExchangeRate.value)
+      rateVal = Number.isFinite(r) && r > 0 ? roundRate6(r) : computeExchangeRate(amountInCents, originalAmount)
+    }
+
     const repaymentDay = effectiveRepaymentDay.value
-    const useInstallment = txType.value === 'expense' && isInstallment.value
+    const useInstallment = !isForeign && txType.value === 'expense' && isInstallment.value
     const installmentPay = useInstallment
       ? Math.floor(amountInCents / (installmentMonths.value || 1))
       : undefined
@@ -397,6 +553,9 @@ const handleSubmit = async () => {
       isSubmitting.value = true
       const createdTx = await createTransaction({
         amount: amountInCents,
+        currency: isForeign ? normalizeCurrency(txCurrency.value) : 'CNY',
+        original_amount: isForeign ? originalAmount : undefined,
+        exchange_rate: isForeign ? rateVal : undefined,
         type: txType.value,
         category: txCategory.value,
         title: title.value.trim() || txCategory.value,
@@ -448,6 +607,7 @@ const handleSubmit = async () => {
         spec: wishKind.value === 'item' ? wishSpec.value.trim() || undefined : undefined,
         budget: parsedBudget.cents,
         target_date: wishTargetDate.value || undefined,
+        planted_at: wishPlantedAt.value ? getBeijingISOString(wishPlantedAt.value) : undefined,
         attachment_ids: attachmentIds.value.length > 0 ? attachmentIds.value : undefined,
         is_private: isPrivate.value,
       })
@@ -512,6 +672,7 @@ const handleSubmit = async () => {
     @click.self="handleClose"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] shadow-[0_16px_50px_rgba(0,0,0,0.12)] w-full max-w-xl max-h-[88dvh] sm:max-h-[90vh] overflow-y-auto rounded-xs p-4 sm:p-8 text-left transition-all duration-200 relative pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
       @paste="handleModalPaste"
     >
@@ -575,7 +736,17 @@ const handleSubmit = async () => {
         <!-- 分支 A：账目 -->
         <EntryTransactionForm
           v-if="selectedKind === 'transaction'"
-          v-model:txAmount="txAmount"
+          :txAmount="txAmount"
+          :txCurrency="txCurrency"
+          :txExchangeRate="txExchangeRate"
+          :txCnyAmount="txCnyAmount"
+          :exchangeRates="exchangeRates"
+          :isRefreshingRates="isRefreshingRates"
+          @update:txAmount="handleTxAmountUpdate"
+          @update:txCurrency="handleTxCurrencyUpdate"
+          @update:txExchangeRate="handleTxRateUpdate"
+          @update:txCnyAmount="handleTxCnyUpdate"
+          @refreshRates="loadExchangeRates(true)"
           v-model:txType="txType"
           v-model:txCategory="txCategory"
           v-model:title="title"
@@ -601,6 +772,7 @@ const handleSubmit = async () => {
           v-model:wishBudgetYuan="wishBudgetYuan"
           v-model:wishSpec="wishSpec"
           v-model:wishTargetDate="wishTargetDate"
+          v-model:wishPlantedAt="wishPlantedAt"
           v-model:content="content"
           @update:attachmentIds="attachmentIds = $event"
         />
@@ -648,15 +820,28 @@ const handleSubmit = async () => {
             </div>
 
             <div class="space-y-1.5">
-              <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">
-                地点
-              </label>
+              <div class="flex items-center justify-between gap-2">
+                <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">
+                  地点
+                </label>
+                <button
+                  v-if="exifCoords"
+                  type="button"
+                  :disabled="isResolvingGps"
+                  @click="resolveLocationFromPhotoGps"
+                  class="inline-flex items-center gap-1 text-[11px] font-mono-archive text-[var(--accent-warm)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  <Loader2 v-if="isResolvingGps" class="w-3 h-3 animate-spin" />
+                  <MapPin v-else class="w-3 h-3" />
+                  <span>{{ isResolvingGps ? '解析中...' : '从照片 GPS 解析地点' }}</span>
+                </button>
+              </div>
               <input
                 v-model="location"
-                @input="userEditedLocation = Boolean(location.trim())"
                 type="text"
                 class="w-full px-3 py-2 text-xs font-serif-editorial bg-transparent border border-[var(--border-subtle)] focus:border-[var(--ink-primary)] rounded-xs outline-none"
               />
+              <p v-if="gpsError" class="text-[11px] font-mono-archive text-amber-600">{{ gpsError }}</p>
             </div>
           </div>
         </template>

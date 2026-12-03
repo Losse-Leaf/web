@@ -9,6 +9,7 @@ defineProps<{
   wishBudgetYuan: string
   wishSpec: string
   wishTargetDate: string
+  wishPlantedAt: string
   content: string
 }>()
 
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   (e: 'update:wishBudgetYuan', val: string): void
   (e: 'update:wishSpec', val: string): void
   (e: 'update:wishTargetDate', val: string): void
+  (e: 'update:wishPlantedAt', val: string): void
   (e: 'update:content', val: string): void
   (e: 'update:attachmentIds', ids: number[]): void
 }>()
@@ -97,7 +99,17 @@ defineExpose({
         <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">期许达成日期</label>
         <PaperDatePicker
           :modelValue="wishTargetDate"
+          :clearable="true"
           @update:modelValue="emit('update:wishTargetDate', $event)"
+        />
+      </div>
+      <div class="space-y-1.5">
+        <label class="block text-xs font-mono-archive text-[var(--ink-muted)]">许下心愿时刻（可补档）</label>
+        <PaperDatePicker
+          :modelValue="wishPlantedAt"
+          :clearable="true"
+          enableTime
+          @update:modelValue="emit('update:wishPlantedAt', $event)"
         />
       </div>
     </div>

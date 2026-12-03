@@ -201,8 +201,9 @@ onUnmounted(() => {
           <span class="font-serif-editorial text-[13px]">年鉴</span>
         </button>
 
-        <!-- 全局「＋」新增入口 -->
+        <!-- 全局「＋」新增入口（仅主理人可见） -->
         <button
+          v-if="isAdmin"
           @click="handleOpenAdd"
           class="flex items-center gap-1 text-xs py-1 px-2.5 rounded-xs border border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-archive)] hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
         >
@@ -232,7 +233,7 @@ onUnmounted(() => {
           <!-- 简洁、精致、克制的二级浮层菜单 -->
           <div
             v-if="isDropdownOpen"
-            class="absolute right-0 top-full mt-2 w-36 bg-[var(--bg-archive)] border border-[var(--border-subtle)] shadow-[0_8px_30px_rgba(0,0,0,0.08)] py-1.5 z-50 rounded-xs animate-in fade-in duration-150"
+            class="absolute right-0 top-full mt-2 w-36 bg-[var(--bg-archive)] border border-[var(--border-subtle)] shadow-[0_8px_30px_rgba(0,0,0,0.08)] py-1.5 z-50 rounded-xs animate-in fade-in anim-duration-150"
             @click.stop
           >
             <div class="px-3 pb-1 mb-1 text-[11px] font-mono-archive tracking-widest text-[var(--ink-muted)] border-b border-[var(--border-subtle)]/60">
@@ -289,6 +290,7 @@ onUnmounted(() => {
           <Sun v-else class="w-4 h-4 text-amber-500" />
         </button>
         <button
+          v-if="isAdmin"
           @click="handleOpenAdd"
           class="p-1.5 bg-[var(--ink-primary)] text-[var(--bg-archive)] rounded-xs cursor-pointer shadow-xs"
           title="新建记录"
@@ -312,7 +314,7 @@ onUnmounted(() => {
       class="md:hidden absolute top-full left-0 right-0 z-50 border-b border-[var(--border-subtle)] bg-[var(--bg-archive)] backdrop-blur-lg px-5 py-6 space-y-6 shadow-xl animate-in slide-in-from-top-2 duration-200"
     >
       <!-- 快捷新增与年鉴入口 -->
-      <div class="space-y-2.5">
+      <div v-if="isAdmin" class="space-y-2.5">
         <button
           @click="handleOpenAdd"
           class="w-full py-2.5 px-3 bg-[var(--ink-primary)] text-[var(--bg-archive)] rounded-xs text-xs font-mono-archive flex items-center justify-center gap-2 cursor-pointer shadow-xs active:scale-[0.99] transition-transform"

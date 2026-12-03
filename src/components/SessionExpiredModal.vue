@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed } from 'vue'
 import { X, ShieldAlert, KeyRound, ArrowRight } from 'lucide-vue-next'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 import { redirectToOIDCLogin } from '../utils/auth'
 import type { SystemStatus } from '../types'
 
@@ -18,20 +18,8 @@ const emit = defineEmits<{
 const isOIDCEnabled = computed(() => Boolean(props.systemStatus?.oidc_enabled))
 
 const dialogRef = ref<HTMLElement | null>(null)
-let previouslyFocused: HTMLElement | null = null
-
-const focusDialog = () => {
-  previouslyFocused = document.activeElement as HTMLElement | null
-  nextTick(() => dialogRef.value?.focus())
-}
-
-const restoreFocus = () => {
-  previouslyFocused?.focus?.()
-  previouslyFocused = null
-}
 
 const closeDialog = () => {
-  restoreFocus()
   emit('close')
 }
 
@@ -40,23 +28,7 @@ const handleOIDCLogin = () => {
 }
 
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, closeDialog)
-
-watch(
-  () => props.isOpen,
-  (open) => {
-    if (open) focusDialog()
-    else restoreFocus()
-  },
-)
-
-onMounted(() => {
-  focusDialog()
-})
-
-onBeforeUnmount(() => {
-  restoreFocus()
-})
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: closeDialog })
 </script>
 
 <template>

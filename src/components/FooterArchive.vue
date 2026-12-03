@@ -57,7 +57,7 @@ const brandName = computed(() => getSiteBrandName(props.config))
       <!-- 版权与开源署名解耦 (RC-52) -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-[11px]">
         <div>
-          © 2024–{{ currentYear }} 《散页》<span v-if="profile?.name"> · {{ profile.name }}</span>
+          © 2024–{{ currentYear }} 《{{ brandName }}》<span v-if="profile?.name"> · {{ profile.name }}</span>
         </div>
         <div class="flex items-center gap-4">
           <a

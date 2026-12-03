@@ -14,7 +14,7 @@ import type { Wish, CreditChannel } from '../types'
 import PaperSelect from './PaperSelect.vue'
 import PaperDatePicker from './PaperDatePicker.vue'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -126,12 +126,12 @@ const selectedChannelRepaymentDay = computed(() => {
   return ch ? ch.repayment_day : 10
 })
 
-const monthlyPayEstimate = computed(() => {
+const estimateMonthlyPay = (months: number): string => {
   const act = parseFloat(actualCostYuan.value) || 0
-  if (act <= 0 || installmentMonths.value <= 0) return '0.00'
+  if (act <= 0 || months <= 0) return '0.00'
   // 整除 floor 口径（按分），末期含尾差 —— 与后端 DEC-02 口径 A 及落库月供一致
-  return (Math.floor((act * 100) / installmentMonths.value) / 100).toFixed(2)
-})
+  return (Math.floor((act * 100) / months) / 100).toFixed(2)
+}
 
 const handleSubmit = async () => {
   if (!props.wish) return
@@ -198,13 +198,14 @@ const handleSubmit = async () => {
   }
 }
 
+const dialogRef = ref<HTMLElement | null>(null)
 const handleClose = () => {
   if (isSubmitting.value) return
   emit('close')
 }
 
 useBodyScrollLock(() => props.isOpen && Boolean(props.wish))
-useEscapeClose(() => props.isOpen && Boolean(props.wish), handleClose)
+useFocusTrap(dialogRef, () => props.isOpen && Boolean(props.wish), { onEscape: handleClose })
 </script>
 
 <template>
@@ -215,6 +216,7 @@ useEscapeClose(() => props.isOpen && Boolean(props.wish), handleClose)
     @click.self="handleClose"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] w-full max-w-xl rounded-xs shadow-2xl p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto text-left pb-[max(2rem,env(safe-area-inset-bottom,2rem))]"
     >
       <!-- 弹窗标头 -->
@@ -371,10 +373,10 @@ useEscapeClose(() => props.isOpen && Boolean(props.wish), handleClose)
                 v-model="installmentMonths"
                 size="sm"
                 :options="[
-                  { value: 3, label: `3 期 (约 ¥${monthlyPayEstimate}/月)` },
-                  { value: 6, label: `6 期 (约 ¥${monthlyPayEstimate}/月)` },
-                  { value: 12, label: `12 期 (约 ¥${monthlyPayEstimate}/月)` },
-                  { value: 24, label: `24 期 (约 ¥${monthlyPayEstimate}/月)` },
+                  { value: 3, label: `3 期 (约 ¥${estimateMonthlyPay(3)}/月)` },
+                  { value: 6, label: `6 期 (约 ¥${estimateMonthlyPay(6)}/月)` },
+                  { value: 12, label: `12 期 (约 ¥${estimateMonthlyPay(12)}/月)` },
+                  { value: 24, label: `24 期 (约 ¥${estimateMonthlyPay(24)}/月)` },
                 ]"
               />
             </div>

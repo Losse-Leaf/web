@@ -11,7 +11,7 @@ import {
 import { checkSystemUpdate } from '../utils/api'
 import type { UpdateCheckResult } from '../types'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -43,10 +43,9 @@ onMounted(() => {
   runUpdateCheck(false)
 })
 
-  // MOB-P1-66：弹窗打开期间锁定背景页面滚动（此前只有灯箱锁了）
-  useBodyScrollLock(() => props.isOpen)
-  // MOB-OPT-P2 (a11y): Escape 键关闭弹窗
-  useEscapeClose(() => props.isOpen, () => emit('close'))
+const dialogRef = ref<HTMLElement | null>(null)
+useBodyScrollLock(() => props.isOpen)
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: () => emit('close') })
 </script>
 
 <template>
@@ -57,6 +56,7 @@ onMounted(() => {
     @click.self="emit('close')"
   >
     <div
+      ref="dialogRef"
       class="w-full max-w-md min-h-[290px] bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-2xl p-4 sm:p-6 text-left space-y-5 animate-in fade-in zoom-in-95 duration-200 flex flex-col justify-between"
     >
       <!-- 弹窗标题 -->

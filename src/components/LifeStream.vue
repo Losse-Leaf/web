@@ -114,12 +114,12 @@ const loadMoreEntries = () => {
   visibleCount.value += WINDOW_STEP
 }
 
-// 切换分类 / 数据源变化后重置窗口
+// 仅在切换分类视角时重置分页窗口；增量同步或增删改 entries 时保留用户当前已翻阅的展开深度
 watch(
-  () => [props.currentCategory, props.entries] as const,
+  () => props.currentCategory,
   () => {
     visibleCount.value = INITIAL_WINDOW
-  }
+  },
 )
 
 const isFirstEntryOfMonth = (index: number): boolean => {
@@ -318,6 +318,7 @@ const getGapDays = (index: number): number => {
           </p>
         </div>
         <button
+          v-if="isAdmin"
           @click="emit('openAdd')"
           class="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-mono-archive border border-[var(--border-subtle)] hover:border-[var(--ink-primary)] rounded-xs cursor-pointer transition-colors"
         >

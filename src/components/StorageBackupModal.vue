@@ -6,6 +6,7 @@ import {
   Check,
   Globe,
   HardDrive,
+  MonitorSmartphone,
   Server,
   X,
 } from 'lucide-vue-next'
@@ -16,15 +17,16 @@ import {
   fetchStorageStatus,
 } from '../utils/api'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 import BackupSnapshotTab from './storage/BackupSnapshotTab.vue'
 import ObjectStorageTab from './storage/ObjectStorageTab.vue'
 import ArchiveVisibilityTab from './storage/ArchiveVisibilityTab.vue'
+import TrustedDevicesTab from './storage/TrustedDevicesTab.vue'
 
 const props = withDefaults(
   defineProps<{
     isOpen: boolean
-    initialTab?: 'backup' | 'storage' | 'visibility'
+    initialTab?: 'backup' | 'storage' | 'visibility' | 'devices'
   }>(),
   {
     initialTab: 'backup',
@@ -39,14 +41,16 @@ const emit = defineEmits<{
 }>()
 
 const MAX_BACKUP_RETENTION = 12
+const dialogRef = ref<HTMLElement | null>(null)
 
-const activeTab = ref<'backup' | 'storage' | 'visibility'>(props.initialTab)
+const activeTab = ref<'backup' | 'storage' | 'visibility' | 'devices'>(props.initialTab)
 const backups = ref<BackupItem[]>([])
 const localStorageStatus = ref<StorageStatus | null>(null)
 const isLoadingList = ref(false)
 const loadError = ref('')
 
 const publicModules = ref<string[]>([])
+const loadedSiteConfig = ref<SiteConfig | null>(null)
 const isLoadingVisibility = ref(false)
 let visibilityLoadSeq = 0
 
@@ -67,6 +71,7 @@ const loadVisibilityConfig = async () => {
   try {
     const cfg = await fetchSiteConfig()
     if (seq !== visibilityLoadSeq) return
+    loadedSiteConfig.value = cfg || null
     publicModules.value = Array.isArray(cfg?.public_modules) ? [...cfg.public_modules] : []
   } catch (err) {
     console.error('Failed to load site visibility config:', err)
@@ -128,7 +133,7 @@ onMounted(() => {
 })
 
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, () => emit('close'))
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: () => emit('close') })
 </script>
 
 <template>
@@ -141,6 +146,7 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
     @click.self="emit('close')"
   >
     <div
+      ref="dialogRef"
       class="w-full max-w-3xl bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-2xl p-5 sm:p-7 text-left space-y-5 max-h-[92dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200 pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
     >
       <!-- 弹窗顶栏 -->
@@ -238,6 +244,20 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
             {{ publicModules.length }}/4
           </span>
         </button>
+
+        <button
+          type="button"
+          @click="activeTab = 'devices'"
+          class="px-3.5 py-2 rounded-xs border transition-all cursor-pointer flex items-center gap-2 shrink-0 font-serif-editorial"
+          :class="
+            activeTab === 'devices'
+              ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--bg-archive)] font-medium shadow-xs'
+              : 'border-transparent text-[var(--ink-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)]'
+          "
+        >
+          <MonitorSmartphone class="w-3.5 h-3.5" />
+          <span>设备会话</span>
+        </button>
       </div>
 
       <!-- 操作反馈提示条 -->
@@ -290,8 +310,15 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
       <ArchiveVisibilityTab
         v-else-if="activeTab === 'visibility'"
         v-model:publicModules="publicModules"
+        :siteConfig="loadedSiteConfig"
         :isLoadingVisibility="isLoadingVisibility"
-        @configUpdated="(cfg) => emit('configUpdated', cfg)"
+        @configUpdated="(cfg) => { loadedSiteConfig = cfg; emit('configUpdated', cfg) }"
+        @alert="showAlertMsg"
+      />
+
+      <!-- 选项卡 4：信任设备与会话管理 -->
+      <TrustedDevicesTab
+        v-else-if="activeTab === 'devices'"
         @alert="showAlertMsg"
       />
 

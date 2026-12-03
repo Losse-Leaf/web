@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { Search, X, Calendar, ArrowRight, Sparkles, Loader2 } from 'lucide-vue-next'
-import type { LifeEntry, Wish } from '../types'
-import { searchGlobalArchive } from '../utils/api'
+import { Search, X, Calendar, ArrowRight, Sparkles, Loader2, Wallet } from 'lucide-vue-next'
+import {
+  getEntryDisplayCategoryLabel,
+  type LifeEntry,
+  type Transaction,
+  type Wish,
+} from '../types'
+import { getAdminToken, searchGlobalArchive } from '../utils/api'
 import { filterEntriesBySearch } from '../composables/useArchive'
+import { useTransactions } from '../composables/useTransactions'
 import { parseOccurredDate, formatMoney } from '../utils/format'
+import { formatCurrencyAmount, isForeignCurrency } from '../utils/currency'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -16,7 +23,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'selectEntry', entry: LifeEntry): void
+  (e: 'selectWish', wish: Wish): void
+  (e: 'selectTransaction', tx: Transaction): void
 }>()
+
+const dialogRef = ref<HTMLElement | null>(null)
+const { transactions } = useTransactions()
+const isAdmin = computed(() => Boolean(getAdminToken()))
 
 const query = ref('')
 const debouncedQuery = ref('')
@@ -26,26 +39,32 @@ const remoteEntries = ref<LifeEntry[]>([])
 const remoteWishes = ref<Wish[]>([])
 let debounceTimer: number | null = null
 let activeSearchReqId = 0
+let searchAbortController: AbortController | null = null
 
 watch(query, (newQ) => {
   activeIndex.value = 0
   if (debounceTimer) clearTimeout(debounceTimer)
+  searchAbortController?.abort()
+  searchAbortController = null
   const trimmed = newQ.trim()
+  // 查询改变时立即清空上一轮远端结果，防止新旧词条结果短暂混显
+  remoteEntries.value = []
+  remoteWishes.value = []
   if (!trimmed) {
     activeSearchReqId++
     debouncedQuery.value = ''
-    remoteEntries.value = []
-    remoteWishes.value = []
     isSearchingRemote.value = false
     return
   }
   debounceTimer = window.setTimeout(async () => {
     debouncedQuery.value = newQ
     const reqId = ++activeSearchReqId
+    const controller = new AbortController()
+    searchAbortController = controller
     isSearchingRemote.value = true
     try {
-      const res = await searchGlobalArchive(trimmed, 30)
-      if (reqId === activeSearchReqId) {
+      const res = await searchGlobalArchive(trimmed, 30, controller.signal)
+      if (reqId === activeSearchReqId && !controller.signal.aborted) {
         remoteEntries.value = res.entries || []
         remoteWishes.value = res.wishes || []
       }
@@ -61,6 +80,7 @@ watch(query, (newQ) => {
 
 onUnmounted(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
+  searchAbortController?.abort()
 })
 
 const results = computed<LifeEntry[]>(() => {
@@ -83,20 +103,39 @@ const results = computed<LifeEntry[]>(() => {
   return merged
 })
 
+const matchingTransactions = computed<Transaction[]>(() => {
+  if (!isAdmin.value) return []
+  const q = debouncedQuery.value.trim().toLowerCase()
+  if (!q) return []
+  return transactions.value
+    .filter((tx) => {
+      const hay = `${tx.title || ''} ${tx.category || ''} ${tx.note || ''} ${tx.payment_method || ''}`.toLowerCase()
+      return hay.includes(q)
+    })
+    .slice(0, 20)
+})
+
 const hasAnyResults = computed(() => {
-  return results.value.length > 0 || remoteWishes.value.length > 0
+  return (
+    results.value.length > 0 ||
+    remoteWishes.value.length > 0 ||
+    matchingTransactions.value.length > 0
+  )
 })
 
 type FlatResult =
   | { kind: 'entry'; item: LifeEntry }
   | { kind: 'wish'; item: Wish }
+  | { kind: 'transaction'; item: Transaction }
 
 const flatResults = computed<FlatResult[]>(() => [
   ...results.value.map((item) => ({ kind: 'entry' as const, item })),
   ...remoteWishes.value.map((item) => ({ kind: 'wish' as const, item })),
+  ...matchingTransactions.value.map((item) => ({ kind: 'transaction' as const, item })),
 ])
 
 const wishOffset = computed(() => results.value.length)
+const txOffset = computed(() => results.value.length + remoteWishes.value.length)
 
 const activeIndex = ref(0)
 
@@ -118,8 +157,10 @@ watch(activeIndex, () => {
 const handleSelect = (result: FlatResult) => {
   if (result.kind === 'entry') {
     emit('selectEntry', result.item)
+  } else if (result.kind === 'wish') {
+    emit('selectWish', result.item)
   } else {
-    window.location.hash = 'wishes'
+    emit('selectTransaction', result.item)
   }
   emit('close')
 }
@@ -179,7 +220,7 @@ onUnmounted(() => {
 })
 
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, () => emit('close'))
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: () => emit('close') })
 </script>
 
 <template>
@@ -193,6 +234,7 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
     @click.self="emit('close')"
   >
     <div
+      ref="dialogRef"
       class="w-full max-w-2xl bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-2xl overflow-hidden flex flex-col h-[min(88dvh,720px)] sm:h-[min(80dvh,720px)] max-h-[88dvh] sm:max-h-[80vh] text-left animate-in fade-in zoom-in-95 duration-200 pb-[max(1rem,env(safe-area-inset-bottom,1rem))]"
     >
       <!-- 搜索输入栏 -->
@@ -257,8 +299,8 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
               :class="activeIndex === idx ? 'bg-[var(--bg-subtle)]/80' : ''"
             >
               <div class="flex items-center justify-between text-xs font-mono-archive text-[var(--ink-muted)]">
-                <span class="text-[var(--accent-warm)] uppercase tracking-wider text-[11px]">
-                  [{{ item.type || 'LIFE' }}]
+                <span class="text-[var(--accent-warm)] tracking-wider text-[11px]">
+                  [{{ getEntryDisplayCategoryLabel(item) }}]
                 </span>
                 <span class="flex items-center gap-1">
                   <Calendar class="w-3 h-3" />
@@ -309,6 +351,46 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
               <p v-if="w.note" class="text-[11px] text-[var(--ink-secondary)] line-clamp-1 font-serif-editorial">
                 {{ w.note }}
               </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. 账目流水匹配结果（主理人） -->
+        <div
+          v-if="isAdmin && matchingTransactions.length > 0"
+          class="space-y-2 pt-2 border-t border-[var(--border-subtle)]"
+        >
+          <div class="px-2 text-[11px] font-mono-archive text-[var(--ink-muted)] flex items-center gap-1.5">
+            <Wallet class="w-3.5 h-3.5 text-[var(--accent-moss)]" />
+            <span>日常流水 ({{ matchingTransactions.length }})</span>
+          </div>
+          <div class="divide-y divide-[var(--border-subtle)]/50 px-2">
+            <div
+              v-for="(tx, idx) in matchingTransactions"
+              :id="`search-result-item-${txOffset + idx}`"
+              :key="tx.id"
+              @click="handleSelect({ kind: 'transaction', item: tx })"
+              @mouseenter="activeIndex = txOffset + idx"
+              class="py-2 px-2 rounded-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-[var(--bg-subtle)]/80 transition-colors"
+              :class="activeIndex === txOffset + idx ? 'bg-[var(--bg-subtle)]/80' : ''"
+            >
+              <div class="min-w-0 flex items-center gap-2">
+                <span class="px-1.5 py-0.5 text-[10px] font-mono-archive border border-[var(--border-subtle)] rounded-xs text-[var(--ink-muted)] shrink-0">
+                  {{ tx.category }}
+                </span>
+                <span class="font-serif-editorial text-sm text-[var(--ink-primary)] truncate">
+                  {{ tx.title }}
+                </span>
+                <span class="text-[11px] font-mono-archive text-[var(--ink-muted)] shrink-0">
+                  {{ parseOccurredDate(tx.occurred_at).dotDate }}
+                </span>
+              </div>
+              <span class="font-mono-archive text-xs tabular-nums shrink-0 text-[var(--ink-primary)]">
+                {{ tx.type === 'expense' ? '-' : '+' }}¥{{ formatMoney(tx.amount) }}
+                <template v-if="isForeignCurrency(tx.currency) && (tx.original_amount ?? 0) > 0">
+                  ({{ formatCurrencyAmount(tx.original_amount || 0, tx.currency) }})
+                </template>
+              </span>
             </div>
           </div>
         </div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
+import { ref, computed, onMounted, watch, nextTick, defineAsyncComponent } from 'vue'
 import {
   Sparkles,
   Plus,
@@ -13,6 +13,7 @@ import { fetchWishes, deleteWish, getAdminToken } from '../utils/api'
 import { formatMoney, parseOccurredDate, getAttachmentThumbUrl } from '../utils/format'
 import type { Wish } from '../types'
 import { askConfirm, showAlert } from '../composables/useConfirm'
+import EditorialLightbox from './EditorialLightbox.vue'
 
 const WishFormModal = defineAsyncComponent(() => import('./WishFormModal.vue'))
 const WishResolutionModal = defineAsyncComponent(() => import('./WishResolutionModal.vue'))
@@ -20,51 +21,83 @@ const WishResolutionModal = defineAsyncComponent(() => import('./WishResolutionM
 const props = defineProps<{
   refreshKey?: number
   embedded?: boolean
+  highlightedWishId?: number | null
 }>()
 
 const emit = defineEmits<{
   (e: 'wishResolved'): void
   (e: 'requestAuth'): void
+  (e: 'clearHighlight'): void
 }>()
 
 const allWishes = ref<Wish[]>([])
 const wishes = allWishes // 模板维度计数别名，保持全量指标统计
-const filteredWishes = ref<Wish[]>([])
 const isLoading = ref(false)
 const loadError = ref('')
 const selectedKind = ref<'all' | 'item' | 'travel' | 'milestone'>('all')
 const selectedStatus = ref<'wanting' | 'fulfilled' | 'relinquished' | 'all'>('wanting')
 
+const filteredWishes = computed<Wish[]>(() => {
+  return allWishes.value.filter((w) => {
+    if (selectedKind.value !== 'all' && w.kind !== selectedKind.value) return false
+    if (selectedStatus.value !== 'all' && w.status !== selectedStatus.value) return false
+    return true
+  })
+})
+
 const isFormOpen = ref(false)
 const editingWish = ref<Wish | null>(null)
 const resolvingWish = ref<Wish | null>(null)
 const isResolutionOpen = ref(false)
+const isLightboxOpen = ref(false)
+const lightboxPayload = ref({
+  imageUrl: '',
+  title: '',
+  date: '',
+})
+
+const openWishLightbox = (w: Wish, url: string) => {
+  if (!url) return
+  lightboxPayload.value = {
+    imageUrl: url,
+    title: w.title,
+    date: w.planted_at || w.created_at ? parseOccurredDate(w.planted_at || w.created_at).dotDate : '',
+  }
+  isLightboxOpen.value = true
+}
+
+const focusHighlightedWish = async (targetId: number | null | undefined) => {
+  if (!targetId || allWishes.value.length === 0) return
+  const matched = allWishes.value.find((w) => w.id === targetId)
+  if (!matched) return
+  if (selectedKind.value !== 'all' && matched.kind !== selectedKind.value) {
+    selectedKind.value = 'all'
+  }
+  if (selectedStatus.value !== 'all' && matched.status !== selectedStatus.value) {
+    selectedStatus.value = 'all'
+  }
+  await nextTick()
+  document
+    .getElementById(`wish-card-${targetId}`)
+    ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
 
 const isAdmin = computed(() => Boolean(getAdminToken()))
 
 let statsReqSeq = 0
-let filterReqSeq = 0
-
-const currentFilters = () => ({
-  kind: selectedKind.value !== 'all' ? selectedKind.value : undefined,
-  status: selectedStatus.value !== 'all' ? selectedStatus.value : undefined,
-})
 
 const loadWishes = async () => {
   const statsSeq = ++statsReqSeq
-  const listSeq = ++filterReqSeq
-  const filters = currentFilters()
   try {
     isLoading.value = true
     loadError.value = ''
-    const [statsList, currentList] = await Promise.all([
-      fetchWishes(),
-      fetchWishes(filters),
-    ])
-    // 统计与筛选列表各自独立守卫：慢返回的整页刷新不能覆盖更新的筛选结果，
-    // 慢返回的筛选也不能回退全量统计。
-    if (statsSeq === statsReqSeq) allWishes.value = statsList || []
-    if (listSeq === filterReqSeq) filteredWishes.value = currentList || []
+    const list = await fetchWishes()
+    if (statsSeq === statsReqSeq) {
+      allWishes.value = list || []
+      if (props.highlightedWishId) {
+        void focusHighlightedWish(props.highlightedWishId)
+      }
+    }
   } catch (err: any) {
     if (statsSeq === statsReqSeq) {
       console.error('Failed to load wishes:', err)
@@ -77,26 +110,19 @@ const loadWishes = async () => {
 
 watch(
   () => props.refreshKey,
-  (val) => {
-    if (val !== undefined) {
+  (val, oldVal) => {
+    if (val !== undefined && val !== oldVal) {
       loadWishes()
     }
   }
 )
 
-// 筛选请求序号守卫：快速切换维度/状态时只接受最新一次响应，
-// 否则慢返回的旧筛选结果会覆盖当前选择对应的列表
-watch([selectedKind, selectedStatus], async () => {
-  const seq = ++filterReqSeq
-  const filters = currentFilters()
-  try {
-    const list = await fetchWishes(filters)
-    if (seq !== filterReqSeq) return
-    filteredWishes.value = list || []
-  } catch (err) {
-    if (seq === filterReqSeq) console.warn('Failed to filter wishes:', err)
-  }
-})
+watch(
+  () => props.highlightedWishId,
+  (id) => {
+    if (id) void focusHighlightedWish(id)
+  },
+)
 
 const openCreateWish = () => {
   if (!isAdmin.value) {
@@ -127,7 +153,7 @@ const handleDeleteWish = async (w: Wish) => {
   if (!ok) return
   try {
     await deleteWish(w.id)
-    await loadWishes()
+    allWishes.value = allWishes.value.filter((item) => item.id !== w.id)
     emit('wishResolved')
   } catch (err: any) {
     await showAlert({ title: '删除失败', message: err.message || '删除心愿失败', danger: true })
@@ -135,13 +161,22 @@ const handleDeleteWish = async (w: Wish) => {
 }
 
 const handleWishSaved = () => {
-  loadWishes()
-  emit('wishResolved')
+  if (props.embedded) {
+    // 嵌入态下 emit('wishResolved') 会触发父级刷新 wishesRefreshKey
+    emit('wishResolved')
+  } else {
+    void loadWishes()
+    emit('wishResolved')
+  }
 }
 
 const handleWishResolved = () => {
-  loadWishes()
-  emit('wishResolved')
+  if (props.embedded) {
+    emit('wishResolved')
+  } else {
+    void loadWishes()
+    emit('wishResolved')
+  }
 }
 
 // 统计指标基于全局心愿数据计算
@@ -383,8 +418,15 @@ onMounted(() => {
     <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-6">
       <div
         v-for="w in filteredWishes"
+        :id="`wish-card-${w.id}`"
         :key="w.id"
-        class="p-5 bg-[var(--bg-subtle)]/30 border border-[var(--border-subtle)] hover:border-[var(--border-strong)] rounded-xs transition-colors flex flex-col justify-between space-y-4 text-left group"
+        class="p-5 bg-[var(--bg-subtle)]/30 border rounded-xs transition-colors flex flex-col justify-between space-y-4 text-left group"
+        :class="
+          highlightedWishId === w.id
+            ? 'border-[var(--accent-warm)] ring-1 ring-[var(--accent-warm)]/40'
+            : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+        "
+        @click="highlightedWishId === w.id && emit('clearHighlight')"
       >
         <div class="space-y-3">
           <!-- 胶囊头: 类别 + 状态 + 预算 -->
@@ -435,7 +477,8 @@ onMounted(() => {
               width="64"
               height="64"
               loading="lazy"
-              class="w-16 h-16 object-cover rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0"
+              @click.stop="openWishLightbox(w, att.url || getAttachmentThumbUrl(att))"
+              class="w-16 h-16 object-cover rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-subtle)] shrink-0 cursor-zoom-in hover:border-[var(--ink-primary)] transition-colors"
              decoding="async">
           </div>
 
@@ -465,7 +508,7 @@ onMounted(() => {
         <!-- 底部操作按钮 -->
         <div class="pt-3 border-t border-[var(--border-subtle)]/60 flex items-center justify-between font-mono-archive text-[11px]">
           <span class="text-[11px] text-[var(--ink-muted)]">
-            {{ w.created_at ? parseOccurredDate(w.created_at).dateKey : '' }} 许下
+            {{ (w.planted_at || w.created_at) ? parseOccurredDate(w.planted_at || w.created_at).dateKey : '' }} 许下
           </span>
 
           <div class="flex items-center gap-2">
@@ -521,6 +564,14 @@ onMounted(() => {
       @close="isResolutionOpen = false"
       @resolved="handleWishResolved"
       @requestAuth="emit('requestAuth')"
+    />
+
+    <EditorialLightbox
+      :isOpen="isLightboxOpen"
+      :imageUrl="lightboxPayload.imageUrl"
+      :title="lightboxPayload.title"
+      :date="lightboxPayload.date"
+      @close="isLightboxOpen = false"
     />
 
   </div>

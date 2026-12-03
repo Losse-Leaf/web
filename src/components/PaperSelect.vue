@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { ChevronDown, Check } from 'lucide-vue-next'
 import { useFloatingDropdown } from '../composables/useFloatingDropdown'
 
@@ -35,6 +35,16 @@ const emit = defineEmits<{
 const isOpen = ref(false)
 const triggerRef = ref<HTMLElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
+const focusedIdx = ref(-1)
+
+watch(isOpen, (open) => {
+  if (open) {
+    const idx = props.options.findIndex((o) => o.value == props.modelValue)
+    focusedIdx.value = idx >= 0 ? idx : 0
+  } else {
+    focusedIdx.value = -1
+  }
+})
 
 const { floatingStyle: dropdownStyle } = useFloatingDropdown({
   triggerRef,
@@ -80,6 +90,38 @@ const selectOption = (opt: PaperSelectOption) => {
   emit('update:modelValue', opt.value)
   emit('change', opt.value)
   isOpen.value = false
+  nextTick(() => triggerRef.value?.focus())
+}
+
+const handleKeydown = (e: KeyboardEvent) => {
+  if (props.disabled) return
+  if (e.key === 'Escape') {
+    if (isOpen.value) {
+      e.preventDefault()
+      e.stopPropagation()
+      isOpen.value = false
+      triggerRef.value?.focus()
+    }
+    return
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    if (!isOpen.value) {
+      isOpen.value = true
+      return
+    }
+    const len = props.options.length
+    if (len === 0) return
+    const delta = e.key === 'ArrowDown' ? 1 : -1
+    focusedIdx.value = ((focusedIdx.value < 0 ? 0 : focusedIdx.value) + delta + len) % len
+    return
+  }
+  if (e.key === 'Enter' || e.key === ' ') {
+    if (isOpen.value && focusedIdx.value >= 0 && props.options[focusedIdx.value]) {
+      e.preventDefault()
+      selectOption(props.options[focusedIdx.value])
+    }
+  }
 }
 </script>
 
@@ -90,7 +132,10 @@ const selectOption = (opt: PaperSelectOption) => {
       ref="triggerRef"
       type="button"
       :disabled="disabled"
+      :aria-expanded="isOpen"
+      aria-haspopup="listbox"
       @click="toggleDropdown"
+      @keydown="handleKeydown"
       class="w-full bg-[var(--bg-archive)] border rounded-xs flex items-center justify-between gap-2 transition-colors outline-none cursor-pointer select-none"
       :class="[
         sizeClasses,
@@ -117,8 +162,10 @@ const selectOption = (opt: PaperSelectOption) => {
       <div
         v-if="isOpen"
         ref="menuRef"
+        role="listbox"
         :style="dropdownStyle"
-        class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-[0_10px_30px_rgba(0,0,0,0.14)] max-h-60 overflow-y-auto divide-y divide-[var(--border-subtle)]/40 text-xs animate-in fade-in duration-150"
+        @keydown="handleKeydown"
+        class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-[0_10px_30px_rgba(0,0,0,0.14)] max-h-60 overflow-y-auto divide-y divide-[var(--border-subtle)]/40 text-xs animate-in fade-in anim-duration-150"
         :class="fontClass"
       >
         <div
@@ -131,12 +178,17 @@ const selectOption = (opt: PaperSelectOption) => {
           v-for="(opt, idx) in options"
           :key="opt.value !== null ? String(opt.value) : `null-${idx}`"
           type="button"
+          role="option"
+          :aria-selected="opt.value == modelValue"
           @click="selectOption(opt)"
+          @mouseenter="focusedIdx = idx"
           class="w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer"
           :class="
             opt.value == modelValue
               ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)] font-medium'
-              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]/60 hover:text-[var(--ink-primary)]'
+              : focusedIdx === idx
+                ? 'bg-[var(--bg-subtle)]/70 text-[var(--ink-primary)]'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]/60 hover:text-[var(--ink-primary)]'
           "
         >
           <div class="truncate flex items-center gap-1.5">

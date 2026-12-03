@@ -27,11 +27,13 @@ import TransactionEditModal from './ledger/TransactionEditModal.vue'
 
 const WishlistView = defineAsyncComponent(() => import('./WishlistView.vue'))
 const CreditChannelsModal = defineAsyncComponent(() => import('./CreditChannelsModal.vue'))
+const InstallmentsSection = defineAsyncComponent(() => import('./ledger/InstallmentsSection.vue'))
 
 const props = defineProps<{
   refreshKey?: number
   wishesRefreshKey?: number
-  initialTab?: 'ledger' | 'wishes'
+  initialTab?: 'ledger' | 'installments' | 'wishes'
+  highlightedWishId?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -40,7 +42,8 @@ const emit = defineEmits<{
   (e: 'transactionUpdated', tx: Transaction): void
   (e: 'wishResolved'): void
   (e: 'requestAuth'): void
-  (e: 'tabChange', tab: 'ledger' | 'wishes'): void
+  (e: 'tabChange', tab: 'ledger' | 'installments' | 'wishes'): void
+  (e: 'clearWishHighlight'): void
 }>()
 
 const { loadCategories, openCategoryManager } = useCategories()
@@ -50,7 +53,7 @@ const currentDate = ref(getBeijingNow())
 const transactionsList = ref<Transaction[]>([])
 const summary = ref<TransactionSummary | null>(null)
 const isLoading = ref(false)
-const activeSubTab = ref<'ledger' | 'wishes'>(
+const activeSubTab = ref<'ledger' | 'installments' | 'wishes'>(
   isAdmin.value ? (props.initialTab || 'ledger') : 'wishes',
 )
 
@@ -69,8 +72,8 @@ const nextMonth = () => {
   currentDate.value = new Date(Date.UTC(year.value, month.value, 1))
 }
 
-const switchTab = (tab: 'ledger' | 'wishes') => {
-  if (tab === 'ledger' && !isAdmin.value) {
+const switchTab = (tab: 'ledger' | 'installments' | 'wishes') => {
+  if (tab !== 'wishes' && !isAdmin.value) {
     emit('requestAuth')
     return
   }
@@ -143,13 +146,14 @@ onMounted(() => {
   }
 })
 
-const handleTransactionSaved = async (updated: Transaction) => {
+const handleTransactionSaved = (updated: Transaction) => {
   const idx = transactionsList.value.findIndex((t) => t.id === updated.id)
   if (idx !== -1) {
     transactionsList.value[idx] = updated
   }
+  // emit('transactionUpdated') 会递增父级 txRefreshKey，触发 watch(refreshKey) -> loadData()，
+  // 不再在此重复调用 loadData() 造成双倍请求。
   emit('transactionUpdated', updated)
-  await loadData()
 }
 
 const removeTx = async (id: number) => {
@@ -167,14 +171,12 @@ const removeTx = async (id: number) => {
     return
   }
   transactionsList.value = transactionsList.value.filter((t) => t.id !== id)
+  // emit('transactionDeleted') 会递增父级 txRefreshKey 并触发一次 loadData()
   emit('transactionDeleted', id)
-  await loadData()
 }
 
-const handleWishResolved = async () => {
-  if (isAdmin.value) {
-    await loadData()
-  }
+const handleWishResolved = () => {
+  // 父级 App.vue 的 @wishResolved="refreshData" 会同时推进 txRefreshKey 与 wishesRefreshKey
   emit('wishResolved')
 }
 </script>
@@ -246,6 +248,19 @@ const handleWishResolved = async () => {
 
         <button
           type="button"
+          @click="switchTab('installments')"
+          class="pb-1.5 transition-colors cursor-pointer flex items-center gap-2"
+          :class="
+            activeSubTab === 'installments'
+              ? 'text-[var(--ink-primary)] font-medium border-b-2 border-[var(--ink-primary)]'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+          "
+        >
+          <span>分期计划</span>
+        </button>
+
+        <button
+          type="button"
           @click="switchTab('wishes')"
           class="pb-1.5 transition-colors cursor-pointer flex items-center gap-2"
           :class="
@@ -294,13 +309,23 @@ const handleWishResolved = async () => {
       @deleteTransaction="removeTx"
     />
 
+    <!-- 视图 A2：分期计划台账 -->
+    <InstallmentsSection
+      v-else-if="isAdmin && activeSubTab === 'installments'"
+      :creditChannels="creditChannels"
+      :refreshKey="refreshKey"
+      @changed="loadData"
+    />
+
     <!-- 视图 B：内嵌心愿单 -->
     <WishlistView
       v-else
       :embedded="true"
       :refreshKey="wishesRefreshKey"
+      :highlightedWishId="highlightedWishId"
       @wishResolved="handleWishResolved"
       @requestAuth="emit('requestAuth')"
+      @clearHighlight="emit('clearWishHighlight')"
     />
 
     <!-- 修改账目弹窗 -->

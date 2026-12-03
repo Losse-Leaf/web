@@ -174,12 +174,19 @@ export interface ParsedOccurredDate {
   timestamp: number // e.g. epoch ms
 }
 
+const parsedDateMemo = new Map<string, ParsedOccurredDate>()
+
 /**
  * 统一解析 occurred_at 时间戳并返回全场景格式化结构 (RC-48)
  * 消除散落在组件中的重复 new Date 与补零逻辑，统一从权威字段 occurred_at 派生
  * 时区：统一按北京时间展示 (RC-134)
  */
 export function parseOccurredDate(occurredAt?: string): ParsedOccurredDate {
+  if (occurredAt) {
+    const cached = parsedDateMemo.get(occurredAt)
+    if (cached) return cached
+  }
+
   let d: Date
   if (occurredAt) {
     d = new Date(occurredAt)
@@ -203,7 +210,7 @@ export function parseOccurredDate(occurredAt?: string): ParsedOccurredDate {
   const dateKey = `${year}-${month}-${day}`
   const dotDate = `${year}.${month}.${day}`
 
-  return {
+  const result: ParsedOccurredDate = {
     year,
     month,
     day,
@@ -212,6 +219,13 @@ export function parseOccurredDate(occurredAt?: string): ParsedOccurredDate {
     dotDate,
     timestamp: d.getTime(),
   }
+
+  if (occurredAt) {
+    if (parsedDateMemo.size > 1500) parsedDateMemo.clear()
+    parsedDateMemo.set(occurredAt, result)
+  }
+
+  return result
 }
 
 function escapeHtml(raw: string): string {
@@ -236,13 +250,18 @@ function formatEditorialInline(raw: string): string {
     )
 }
 
+const renderedEditorialMemo = new Map<string, string>()
+
 /**
  * 轻量出版级排版渲染 (支持 > 引言、- [ ] / - [x] 清单、行内 `code` 与 **加粗**，严格转义防 XSS)
  */
 export function renderEditorialContent(content?: string): string {
   if (!content) return ''
+  const cached = renderedEditorialMemo.get(content)
+  if (cached !== undefined) return cached
+
   const lines = content.split(/\r?\n/)
-  return lines
+  const html = lines
     .map((line) => {
       if (/^>\s?/.test(line)) {
         const inner = formatEditorialInline(line.replace(/^>\s?/, ''))
@@ -262,4 +281,8 @@ export function renderEditorialContent(content?: string): string {
       return `<div>${formatEditorialInline(line)}</div>`
     })
     .join('')
+
+  if (renderedEditorialMemo.size > 800) renderedEditorialMemo.clear()
+  renderedEditorialMemo.set(content, html)
+  return html
 }

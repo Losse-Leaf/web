@@ -6,10 +6,12 @@ import { DEFAULT_PROFILE, saveCuratorProfile } from '../utils/profile'
 import {
   uploadUnifiedFile,
   updateCuratorProfile,
+  cleanupUploads,
 } from '../utils/api'
+import { compressClientImage } from '../utils/imageCompressor'
 import { askConfirm } from '../composables/useConfirm'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -26,15 +28,24 @@ const cloneProfile = (p: CuratorProfile): CuratorProfile => ({
 })
 
 const form = ref<CuratorProfile>(cloneProfile(props.profile))
+const dialogRef = ref<HTMLElement | null>(null)
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isUploadingAvatar = ref(false)
 const avatarUploadProgress = ref(0)
 const avatarUploadError = ref('')
 const avatarKey = ref(props.profile.avatar_key || '')
+const uncommittedUploadedKeys = ref<string[]>([])
 
 const isSaving = ref(false)
 const saveError = ref('')
+
+const cleanupPendingAvatarUploads = () => {
+  if (uncommittedUploadedKeys.value.length > 0) {
+    void cleanupUploads([...uncommittedUploadedKeys.value])
+    uncommittedUploadedKeys.value = []
+  }
+}
 
 watch(
   () => props.isOpen,
@@ -45,8 +56,11 @@ watch(
         form.value.location = form.value.current_city
       }
       avatarKey.value = props.profile.avatar_key || ''
+      uncommittedUploadedKeys.value = []
       avatarUploadError.value = ''
       saveError.value = ''
+    } else {
+      cleanupPendingAvatarUploads()
     }
   },
   { immediate: true },
@@ -64,11 +78,12 @@ watch(
 
 const handleClose = () => {
   if (isSaving.value || isUploadingAvatar.value) return
+  cleanupPendingAvatarUploads()
   emit('close')
 }
 
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, handleClose)
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: handleClose })
 
 const triggerSelectAvatar = () => {
   fileInputRef.value?.click()
@@ -100,10 +115,12 @@ const processAvatarUpload = async (file: File) => {
   avatarUploadError.value = ''
 
   try {
-    const res = await uploadUnifiedFile(file, 'avatar', (pct) => {
+    const compressed = await compressClientImage(file)
+    const res = await uploadUnifiedFile(compressed, 'avatar', (pct) => {
       avatarUploadProgress.value = Math.max(10, pct)
     })
     avatarKey.value = res.object_key
+    uncommittedUploadedKeys.value.push(res.object_key)
     form.value.avatar_url = res.url
     form.value.avatar_key = res.object_key
   } catch (err: any) {
@@ -154,6 +171,12 @@ const handleSave = async () => {
       ...updated,
     })
     saveCuratorProfile(form.value)
+    // 保存成功后只清理此前替换掉的旧未提交临时上传，保留当前生效的 avatarKey
+    const staleKeys = uncommittedUploadedKeys.value.filter((k) => k !== (avatarKey.value || form.value.avatar_key))
+    if (staleKeys.length > 0) {
+      void cleanupUploads(staleKeys)
+    }
+    uncommittedUploadedKeys.value = []
     emit('updated', form.value)
     emit('close')
   } catch (err: any) {
@@ -184,6 +207,7 @@ const handleResetDefault = async () => {
     @click.self="handleClose"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] shadow-[0_20px_60px_rgba(0,0,0,0.15)] w-full max-w-2xl max-h-[88dvh] sm:max-h-[92vh] overflow-y-auto rounded-xs p-4 sm:p-8 text-left space-y-6 pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
     >
       <!-- 弹窗顶栏 -->
@@ -274,7 +298,7 @@ const handleResetDefault = async () => {
                   <span>选择本地照片上传</span>
                 </button>
                 <span class="text-[11px] font-mono-archive text-[var(--ink-muted)]">
-                  支持 JPG / PNG / WebP（最大 20MB）
+                  支持 JPG / PNG / WebP（最大 50MB）
                 </span>
               </div>
 

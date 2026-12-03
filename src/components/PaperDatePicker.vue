@@ -11,6 +11,7 @@ import {
 } from 'lucide-vue-next'
 import { getBeijingNow } from '../utils/format'
 import { useFloatingDropdown } from '../composables/useFloatingDropdown'
+import { useEscapeClose } from '../composables/useEscapeClose'
 
 const props = withDefaults(
   defineProps<{
@@ -277,6 +278,11 @@ const togglePopover = () => {
     viewMonth.value = p.month
   }
 }
+
+useEscapeClose(() => isOpen.value, () => {
+  isOpen.value = false
+  triggerRef.value?.focus()
+})
 </script>
 
 <template>
@@ -285,6 +291,8 @@ const togglePopover = () => {
     <button
       ref="triggerRef"
       type="button"
+      :aria-expanded="isOpen"
+      aria-haspopup="dialog"
       @click="togglePopover"
       class="w-full bg-[var(--bg-archive)] border rounded-xs flex items-center justify-between gap-2 transition-colors outline-none cursor-pointer select-none"
       :class="[
@@ -320,8 +328,10 @@ const togglePopover = () => {
       <div
         v-if="isOpen"
         ref="popoverRef"
+        role="dialog"
+        aria-label="选择日期"
         :style="popoverStyle"
-        class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-[0_12px_36px_rgba(0,0,0,0.16)] p-3.5 space-y-3 font-mono-archive text-xs select-none animate-in fade-in duration-150"
+        class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] rounded-xs shadow-[0_12px_36px_rgba(0,0,0,0.16)] p-3.5 space-y-3 font-mono-archive text-xs select-none animate-in fade-in anim-duration-150"
       >
         <!-- 顶栏年月切换器 -->
         <div class="flex items-center justify-between pb-2 border-b border-[var(--border-subtle)]">
@@ -382,7 +392,7 @@ const togglePopover = () => {
             :key="`${cell.year}-${cell.month}-${cell.day}-${idx}`"
             type="button"
             @click="selectCell(cell)"
-            class="h-7 rounded-xs text-[11px] flex items-center justify-center transition-colors cursor-pointer relative"
+            class="h-7 min-w-0 min-h-0 rounded-xs text-[11px] flex items-center justify-center transition-colors cursor-pointer relative"
             :class="[
               cell.isSelected
                 ? 'bg-[var(--ink-primary)] text-[var(--bg-archive)] font-semibold'

@@ -4,7 +4,7 @@ import { Plus, X, RotateCcw } from 'lucide-vue-next'
 import { uploadUnifiedFile, cleanupUploads } from '../utils/api'
 import { showAlert } from '../composables/useConfirm'
 import { compressClientImage } from '../utils/imageCompressor'
-import { extractPhotoExif, reverseGeocodeCoordinates } from '../utils/exifReader'
+import { extractPhotoExif } from '../utils/exifReader'
 import { getAttachmentThumbUrl } from '../utils/format'
 import type { Attachment } from '../types'
 
@@ -14,7 +14,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:attachments', ids: number[]): void
-  (e: 'exifExtracted', meta: { occurredAt?: string; location?: string }): void
+  (e: 'exifExtracted', meta: { occurredAt?: string; coords?: { latitude: number; longitude: number } }): void
 }>()
 
 interface UploadItem {
@@ -100,17 +100,19 @@ const handleFileProcess = async (file: File, sig: string) => {
   }
 
   // 在端侧 Canvas 压缩之前读取原图 EXIF（压缩会剥离拍摄时间与 GPS 坐标）
+  // 隐私保护：仅在本地解析拍摄时间与原始 GPS 坐标，绝不自动把坐标发往第三方地理编码服务；
+  // 由用户主动点击按钮后再触发逆地理编码。
   const exifMeta = await extractPhotoExif(file)
   if (destroyed) return
+  const payload: { occurredAt?: string; coords?: { latitude: number; longitude: number } } = {}
   if (exifMeta.occurredAt) {
-    emit('exifExtracted', { occurredAt: exifMeta.occurredAt })
+    payload.occurredAt = exifMeta.occurredAt
   }
   if (exifMeta.latitude !== undefined && exifMeta.longitude !== undefined) {
-    void reverseGeocodeCoordinates(exifMeta.latitude, exifMeta.longitude).then((locName) => {
-      if (!destroyed && locName) {
-        emit('exifExtracted', { location: locName })
-      }
-    })
+    payload.coords = { latitude: exifMeta.latitude, longitude: exifMeta.longitude }
+  }
+  if (payload.occurredAt || payload.coords) {
+    emit('exifExtracted', payload)
   }
 
   // 客户端智能压制（限制 2048px / 82% 质量 JPEG，与 Android 端契约一致）

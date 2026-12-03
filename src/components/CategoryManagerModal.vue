@@ -13,7 +13,7 @@ import {
 } from 'lucide-vue-next'
 import { useCategories, CATEGORY_SCOPE_META } from '../composables/useCategories'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 import type { CategoryOption, CategoryScope } from '../types'
 
 type ModalTab = CategoryScope | 'rules'
@@ -59,13 +59,15 @@ const isSubmitting = ref(false)
 const errorMsg = ref<string | null>(null)
 const successMsg = ref<string | null>(null)
 
+const dialogRef = ref<HTMLElement | null>(null)
+
 const handleClose = () => {
   if (isSubmitting.value) return
   closeCategoryManager()
 }
 
 useBodyScrollLock(() => isCategoryManagerOpen.value)
-useEscapeClose(() => isCategoryManagerOpen.value, handleClose)
+useFocusTrap(dialogRef, () => isCategoryManagerOpen.value, { onEscape: handleClose })
 
 watch(
   () => activeManagerScope.value,
@@ -326,6 +328,7 @@ const handleDeleteRule = async (ruleId: number, displayName: string) => {
     @click.self="handleClose"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] shadow-2xl w-full max-w-2xl rounded-xs p-5 sm:p-7 text-left space-y-5 max-h-[88dvh] flex flex-col pb-[max(1.25rem,env(safe-area-inset-bottom,1.25rem))]"
     >
       <!-- 弹窗标头 -->

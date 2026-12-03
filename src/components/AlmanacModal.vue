@@ -9,7 +9,7 @@ import { fetchAnnualAlmanacSummary, getAdminToken } from '../utils/api'
 import { formatMoney, getBeijingYear, parseOccurredDate, getAttachmentThumbUrl } from '../utils/format'
 import type { AnnualAlmanacSummary } from '../types'
 import { useBodyScrollLock } from '../composables/useBodyScrollLock'
-import { useEscapeClose } from '../composables/useEscapeClose'
+import { useFocusTrap } from '../composables/useFocusTrap'
 
 const props = defineProps<{
   isOpen: boolean
@@ -83,8 +83,9 @@ const formatDate = (dateStr?: string) => {
   return parseOccurredDate(dateStr).dateKey.replace(/-/g, '.')
 }
 
+const dialogRef = ref<HTMLElement | null>(null)
 useBodyScrollLock(() => props.isOpen)
-useEscapeClose(() => props.isOpen, () => emit('close'))
+useFocusTrap(dialogRef, () => props.isOpen, { onEscape: () => emit('close') })
 </script>
 
 <template>
@@ -95,6 +96,7 @@ useEscapeClose(() => props.isOpen, () => emit('close'))
     @click.self="emit('close')"
   >
     <div
+      ref="dialogRef"
       class="bg-[var(--bg-archive)] border border-[var(--border-subtle)] w-full max-w-4xl rounded-xs shadow-2xl p-6 sm:p-10 max-h-[95dvh] overflow-y-auto text-left space-y-12 print:p-0 print:border-none print:shadow-none print:max-h-none print:overflow-visible pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]"
     >
       <!-- 顶栏工具行 (打印模式自动隐藏) -->
